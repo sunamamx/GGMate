@@ -26,13 +26,16 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **43 passed, 0 failed**（含独立 Embedding 端点与 Milvus BM25 混合检索用例）。
-- **代码检查**：`.venv\Scripts\ruff.exe check src tests` → **All checks passed**。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **52 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复用例）。
+- **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
-  - `ggmate.service` 已通过 systemd 常驻运行，接入 **MiniMax-M3.1-Flash**（官方推荐参数，128K 上下文）、**PostgreSQL**（`ggmate` 业务库）与 **Milvus v2.6.7**。
+  - `ggmate.service` 已通过 systemd 常驻运行，接入 **MiniMax-M3.1-Flash**（官方推荐参数，128K 上下文）、**PostgreSQL**（`ggmate` 业务库 + `kb_documents` 知识库真相源）与 **Milvus v2.6.7**。
   - 通过局域网 `POST /api/v1/mock/message` 实测通过：`/ping`、`/status`、`/help`、多轮对话与记忆、`calculate_dps`、`set_reminder`（APScheduler）、`query_player_panel`（Enka.Network 实测 200 OK）。
-  - RAG 升级并实测通过：支持独立 Embedding 端点（commit `18cb8a7`）对接本机 `llama-emb-igpu`（`bge-m3-Q8_0.gguf`，1024 维，免费用）；新增 Milvus 原生 BM25 中文分词 + 稠密向量 RRF 混合检索与 `Strong` 一致性（commit `08df414`），`/kb add`、`/kb list`、`/kb search`（游戏黑话/数值词 Top-1 命中）、Agent `kb_search` 与 `/kb delete` 全部实测通过。
+  - RAG 知识库全量上线并实测通过：
+    - 独立 Embedding 端点（`18cb8a7`）对接本机 `llama-emb-igpu`（`bge-m3-Q8_0.gguf`，1024 维）；Milvus 原生中文 BM25 + 稠密向量 `RRFRanker(k=60)` 混合检索与 `Strong` 一致性（`08df414`）。
+    - **PG + Milvus 生产双库架构（`1ad89fa`）**：PG `kb_documents` 存完整原文与结构化元数据/SHA256，Milvus 存 Markdown 标题感知分块、向量与 BM25 索引；支持增量跳过（`--dry-run` 1,031 篇 0.14s）与 `--reindex-from-pg` 重建索引。
+    - **首批全量知识库已入库（0 失败）**：**1,031 篇文档 / 7,585 个分块**（覆盖原神 124 角色攻略 + 124 突破材料 + 256 武器 + 68 圣遗物，星铁 105 米游社攻略 + 20 BWIKI 攻略 + 101 晋阶材料 + 174 光锥 + 64 遗器，更新至原神 v7.3）。实测 Agent 自然语言问答（如 7.3「安娜丝塔夏 / 银昼」、星铁「飞霄 / 风举云飞的勇烈 / 我将，巡征追猎」）精准召回多份攻略与图鉴文档。
 
 ---
 
@@ -50,11 +53,12 @@
 
 ### 3.2 生产部署、RAG 增强与 QQ 接入
 
-- **`18cb8a7`**（已合入 `origin/main`）：`RAGConfig` 支持独立 `embedding_base_url` / `embedding_api_key` / `embedding_dimension`，避免本机无鉴权 Embedding 服务误用 LLM Key。
-- **`08df414`**（已合入 `origin/main`）：`MilvusVectorStore` 接入 Milvus 2.5+ 原生中文 BM25 稀疏向量 + 稠密向量 `RRFRanker(k=60)` 混合检索，补齐 `consistency_level="Strong"`。
-- **待提交改动（已同步 `zzh` 实测通过）**：
-  - `src/ggmate/adapters/qq_official.py` 补齐 WebSocket 网关指数退避断线重连、`READY` 日志与 `op=7/9` 处理；`src/ggmate/config.py` 同时兼容 `QQ_APP_ID` / `QQ_OFFICIAL_APP_ID` 与 `QQ_CLIENT_SECRET` / `QQ_OFFICIAL_CLIENT_SECRET`。
-  - **CI/CD 建设**：新增 `.github/workflows/cd.yml`（`push main` CI 通过后自动触发 + 手动 `workflow_dispatch` 按钮，仅限 `main` 禁 PR 保障公开仓库安全）、`deploy/update_zzh.sh`（拉取代码 + 依赖检查 + 重启 + `/health` 验活 + 失败自动回滚）与 `deploy/deploy.ps1`（Windows 本地一键发布备用脚本）。
+- **`18cb8a7` / `08df414`**：独立 Embedding 端点对接本机 `llama-emb-igpu`；`MilvusVectorStore` 接入 Milvus 2.5+ 原生中文 BM25 + 稠密向量 `RRFRanker(k=60)` 混合检索。
+- **`3c70a9a` / `9603023`**：QQ 官方 WebSocket 指数退避断线重连；建立 `zzh` 自托管 GitHub Actions CI/CD（`.github/workflows/cd.yml`、`deploy/update_zzh.sh`、`deploy/deploy.ps1`）。
+- **`1ad89fa`**：落地 PG `kb_documents` 真相源表 + Markdown 标题感知切块 + YAML frontmatter 元数据自动标注 + `scripts/fetch_{bwiki_guides,miyoushe_sr_guides,encyclopedia}.py` + `scripts/ingest_kb.py` 增量同步 CLI，并完成 1,031 篇 / 7,585 分块全量入库。
+- **攻略图库（待提交部署）**：
+  - 落地“磁盘存原图 + PG `kb_images` 存索引元数据”架构（预留 `summary` 字段供后续 VLM 扩展），新增 `KBImageStore`、AI 查图工具 `kb_find_image`、`AutonomousAgent` 带图回复（自动剥离 base64 不消耗 LLM token）、公开指令 `/img <角色或别称>`、管理员指令 `/kb addimg|imgs|delimg`、QQ 官方 `/files` 富媒体上传与纯文字自动降级，以及 `scripts/ingest_images.py`、`tests/test_kb_images.py`。
+  - 新增米游社高质量一图流抓取脚本 `scripts/fetch_miyoushe_images.py`，已完成首批全量落盘（`data/kb_images/`，**106 张高清原图，0 失败**：原神西风驿站/猫冬 **48** 角色 + 星铁星穹中心 **58** 角色，含别称/版本 `.json` 元数据，已通过 `ingest_images.py --dry-run` 校验）。
 
 ---
 
@@ -69,6 +73,7 @@
 
 ### 4.2 后续待办
 
-1. **手动提交本地改动**：将本次 `PROGRESS.md`、`src/ggmate/config.py`、`src/ggmate/adapters/qq_official.py` 手动 `git commit` & `git push` 至 `origin/main`。
-2. **补齐非官方 QQ 管理员**：如需在非官方小号侧用 `/kb` 管理知识库，把主 QQ 号加入 `zzh:/opt/ggmate/config.yaml` 的 `guard.owner_ids` 即可。
-3. **可选增强**：往 Milvus `/kb` 批量导入真实原神/星铁攻略文档；接入本机 `dg-asr`（`:8090`）/ `dg-tts`（`:8091`）支持语音消息。
+1. **推送代码并同步攻略图库到 `zzh`**：`git push` 触发自动部署后，将 `data/kb_images/` 传到 `zzh:/opt/ggmate/data/kb_images/` 并执行 `.venv/bin/python scripts/ingest_images.py` 完成 106 张攻略图入库。
+2. **QQ 端实测图文问答**：在 QQ 实测 `/img 冰神`、`/img 飞霄`、自然语言问配队自动附带一图流，以及 `/kb list` / `/kb imgs` / `/kb addimg`。
+3. **可选定期更新**：后续游戏大版本更新时，运行 `fetch_*.py` + `ingest_kb.py` / `ingest_images.py` 即可增量同步新增/变更文档与攻略图；如需自动同步也可接入定时任务。
+4. **可选语音能力**：接入本机 `dg-asr`（`:8090`）/ `dg-tts`（`:8091`）支持语音消息。

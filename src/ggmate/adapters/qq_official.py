@@ -272,10 +272,60 @@ class QQOfficialAdapter(BaseAdapter):
 
         return url, body
 
+    async def _upload_media_file(
+        self,
+        msg: OutboundMessage,
+        seg: MediaSegment,
+        token: str,
+    ) -> str | None:
+        """Upload an image segment to QQ OpenAPI v2 `/files` and return `file_info`."""
+        if msg.chat_type == ChatType.PRIVATE:
+            target = msg.user_id or msg.channel_id
+            upload_url = f"{self.api_base_url}/v2/users/{target}/files"
+        elif msg.chat_type == ChatType.GROUP:
+            upload_url = f"{self.api_base_url}/v2/groups/{msg.channel_id}/files"
+        else:
+            return None
+
+        payload: dict[str, Any] = {"file_type": 1, "srv_send_msg": False}
+        if seg.base64_data:
+            payload["file_data"] = seg.base64_data
+        elif seg.url:
+            payload["url"] = seg.url
+        else:
+            return None
+
+        client = self._get_client()
+        try:
+            resp = await client.post(
+                upload_url,
+                json=payload,
+                headers={"Authorization": f"QQBot {token}"},
+            )
+            resp.raise_for_status()
+            data = resp.json() if resp.content else {}
+            file_info = data.get("file_info")
+            return str(file_info) if file_info else None
+        except Exception as exc:
+            logger.warning("QQ Official media upload failed, falling back to text: %s", exc)
+            return None
+
     async def send(self, msg: OutboundMessage) -> dict[str, Any]:
         """Send an OutboundMessage via QQ OpenAPI v2 REST with OAuth2 token."""
         token = await self.get_access_token()
         url, body = self.build_outbound_request(msg)
+
+        if "media" not in body:
+            img_seg = next(
+                (s for s in msg.segments if s.type == "image" and (s.base64_data or s.url)),
+                None,
+            )
+            if img_seg is not None:
+                file_info = await self._upload_media_file(msg, img_seg, token)
+                if file_info:
+                    body["msg_type"] = 7
+                    body["media"] = {"file_info": file_info}
+
         client = self._get_client()
         resp = await client.post(
             url,

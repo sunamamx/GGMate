@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
 import math
+import mimetypes
 import re
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
@@ -14,13 +16,14 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import httpx
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
 from ggmate.config import RAGConfig
-from ggmate.core.events import MessageEvent, ToolContext
+from ggmate.core.events import MediaSegment, MessageEvent, OutboundMessage, ToolContext
 from ggmate.core.plugin_sdk import BasePlugin, PluginRegistry, command, tool
-from ggmate.core.storage import KBDocumentStore
+from ggmate.core.storage import KBDocumentStore, KBImageRecord, KBImageStore
 
 logger = logging.getLogger(__name__)
 
@@ -1331,20 +1334,163 @@ class KBSearchInput(BaseModel):
     top_k: int = Field(default=4, ge=1, le=20, description="Maximum number of snippets to return")
 
 
+class KBFindImageInput(BaseModel):
+    query: str = Field(
+        min_length=1,
+        description="Character name, alias, weapon, or topic to find a guide/infographic image for",
+    )
+    game: str = Field(
+        default="",
+        description="Optional game filter: 'genshin' or 'hsr'",
+    )
+    limit: int = Field(default=1, ge=1, le=3, description="Maximum number of images to attach")
+
+
+_GAME_ALIASES: dict[str, str] = {
+    "原神": "genshin",
+    "ys": "genshin",
+    "genshin": "genshin",
+    "星铁": "hsr",
+    "崩铁": "hsr",
+    "sr": "hsr",
+    "hsr": "hsr",
+}
+
+_MIME_TO_EXT: dict[str, str] = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+
+
+def _normalize_game(raw: str) -> str:
+    return _GAME_ALIASES.get(raw.strip().lower(), raw.strip().lower())
+
+
+def _safe_filename(name: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\s]+', "_", name.strip()).strip("_.")
+    return cleaned or f"img_{uuid4().hex[:8]}"
+
+
+def _load_image_segment(record: KBImageRecord, base_dir: Path) -> MediaSegment | None:
+    path = Path(record.file_path)
+    if not path.is_file():
+        candidate = base_dir / record.file_path
+        if candidate.is_file():
+            path = candidate
+        else:
+            logger.warning("KB image file missing on disk: %s", record.file_path)
+            return None
+    raw = path.read_bytes()
+    b64 = base64.b64encode(raw).decode("ascii")
+    mime = record.mime_type or mimetypes.guess_type(path.name)[0] or "image/jpeg"
+    return MediaSegment.from_image(base64_data=b64, mime_type=mime)
+
+
 class WikiRAGPlugin(BasePlugin):
-    """Plugin exposing `kb_search` autonomous tool and owner-only `/kb` admin command."""
+    """Plugin exposing `kb_search`, `kb_find_image`, `/img`, and owner-only `/kb` commands."""
 
     name = "wiki_rag"
-    version = "1.0.0"
-    description = "Game Wiki RAG knowledge base search and owner-only management."
+    version = "1.1.0"
+    description = "Game Wiki RAG knowledge base search, infographic lookup, and owner-only management."
 
     def __init__(
         self,
         kb: KnowledgeBase | None = None,
         registry: PluginRegistry | None = None,
+        image_store: KBImageStore | None = None,
+        image_dir: str | Path = "./data/kb_images",
     ) -> None:
         super().__init__(registry=registry)
         self.kb = kb or KnowledgeBase()
+        self.image_store = image_store
+        self.image_dir = Path(image_dir)
+
+    @tool(
+        name="kb_find_image",
+        description=(
+            "Look up locally stored character guide infographics / build cards by character name "
+            "or alias (e.g. '安娜丝塔夏', '冰神', '飞霄'). Matched images are automatically "
+            "attached to the reply sent to the user."
+        ),
+        args_schema=KBFindImageInput,
+    )
+    async def kb_find_image(self, args: KBFindImageInput, ctx: ToolContext) -> dict[str, Any]:
+        del ctx
+        if self.image_store is None:
+            return {"query": args.query, "count": 0, "images": [], "note": "Image store not enabled."}
+        game = _normalize_game(args.game) if args.game else None
+        records = await self.image_store.search_images(args.query, game=game, limit=args.limit)
+        matched_meta: list[dict[str, Any]] = []
+        outbound_images: list[dict[str, Any]] = []
+        for rec in records:
+            seg = _load_image_segment(rec, self.image_dir)
+            attached = seg is not None
+            if seg is not None:
+                outbound_images.append(
+                    {
+                        "base64_data": seg.base64_data,
+                        "mime_type": seg.mime_type or "image/jpeg",
+                    }
+                )
+            matched_meta.append(
+                {
+                    "image_id": rec.image_id,
+                    "title": rec.title,
+                    "game": rec.game,
+                    "entity_name": rec.entity_name,
+                    "source": rec.source,
+                    "version": rec.version,
+                    "summary": rec.summary,
+                    "attached": attached,
+                }
+            )
+        result: dict[str, Any] = {
+            "query": args.query,
+            "count": len(matched_meta),
+            "images": matched_meta,
+        }
+        if outbound_images:
+            result["_outbound_images"] = outbound_images
+        return result
+
+    @command(
+        "img",
+        aliases=("图", "一图流"),
+        help="Send a stored character guide infographic: /img <character_name>",
+    )
+    async def cmd_img(
+        self,
+        event: MessageEvent,
+        args_text: str,
+        ctx: ToolContext,
+    ) -> OutboundMessage | str:
+        del ctx
+        query = args_text.strip()
+        if not query:
+            return "用法: /img <角色名或别称>，例如 /img 安娜丝塔夏"
+        if self.image_store is None:
+            return "当前未启用攻略图库。"
+        records = await self.image_store.search_images(query, limit=1)
+        if not records:
+            return f"暂未收录「{query}」的攻略图。"
+        rec = records[0]
+        seg = _load_image_segment(rec, self.image_dir)
+        if seg is None:
+            return f"找到记录「{rec.title}」，但服务器上的图片文件不存在。"
+        meta_parts = [p for p in (rec.source, rec.version) if p]
+        caption = rec.title + (f"（{' / '.join(meta_parts)}）" if meta_parts else "")
+        return OutboundMessage(
+            platform=event.platform,
+            bot_id=event.bot_id,
+            chat_type=event.chat_type,
+            channel_id=event.channel_id,
+            user_id=event.user_id,
+            reply_to_id=event.event_id,
+            segments=[MediaSegment.from_text(caption), seg],
+        )
 
     @tool(
         name="kb_search",
@@ -1384,7 +1530,7 @@ class WikiRAGPlugin(BasePlugin):
         owner_only=True,
         help=(
             "Manage wiki knowledge base (owner only): "
-            "/kb add <title> | <content>, /kb list, /kb delete <doc_id>, /kb search <query>"
+            "/kb add|list|delete|search, /kb addimg|imgs|delimg"
         ),
     )
     async def cmd_kb(
@@ -1393,15 +1539,18 @@ class WikiRAGPlugin(BasePlugin):
         args_text: str,
         ctx: ToolContext,
     ) -> str:
-        del event, ctx
+        del ctx
         raw = args_text.strip()
         if not raw:
             return (
                 "Usage:\n"
                 "- /kb add <title> | <content>\n"
-                "- /kb list\n"
+                "- /kb list [keyword]\n"
                 "- /kb delete <doc_id>\n"
-                "- /kb search <query>"
+                "- /kb search <query>\n"
+                "- /kb addimg <game> <entity> [source] [version] [aliases=a,b] (attach image)\n"
+                "- /kb imgs [keyword]\n"
+                "- /kb delimg <image_id>"
             )
 
         parts = raw.split(maxsplit=1)
@@ -1479,7 +1628,134 @@ class WikiRAGPlugin(BasePlugin):
                 )
             return "\n".join(lines)
 
+        if subcmd == "addimg":
+            if self.image_store is None:
+                return "Image store is not enabled."
+            tokens = rest.split()
+            if len(tokens) < 2:
+                return (
+                    "Usage: /kb addimg <game> <entity> [source] [version] [aliases=a,b] "
+                    "(send with an attached image)"
+                )
+            img_seg = next((s for s in event.segments if s.type == "image"), None)
+            if img_seg is None:
+                return "No image attachment found in your message. Please attach an image."
+
+            game = _normalize_game(tokens[0])
+            entity = tokens[1].strip()
+            source = ""
+            version = ""
+            aliases: list[str] = []
+            extras: list[str] = []
+            for tok in tokens[2:]:
+                if tok.lower().startswith("aliases=") or tok.startswith("别名="):
+                    _, _, val = tok.partition("=")
+                    aliases.extend([a.strip() for a in val.replace("，", ",").split(",") if a.strip()])
+                else:
+                    extras.append(tok)
+            if len(extras) >= 1:
+                source = extras[0]
+            if len(extras) >= 2:
+                version = extras[1]
+
+            max_image_bytes = 20 * 1024 * 1024  # 20 MB safety cap
+            if img_seg.base64_data:
+                try:
+                    raw_bytes = base64.b64decode(img_seg.base64_data, validate=True)
+                except ValueError:
+                    return "Invalid base64 image data."
+                mime_type = img_seg.mime_type or "image/jpeg"
+            elif img_seg.url:
+                download_url = img_seg.url.strip()
+                if download_url.startswith("//"):
+                    download_url = f"https:{download_url}"
+                if not download_url.startswith(("http://", "https://")):
+                    return f"Unsupported image URL scheme: {download_url}"
+                try:
+                    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+                        resp = await client.get(download_url)
+                        resp.raise_for_status()
+                        raw_bytes = resp.content
+                        ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+                        mime_type = (
+                            ct if ct.startswith("image/") else (img_seg.mime_type or "image/jpeg")
+                        )
+                except httpx.HTTPError as exc:
+                    return f"Failed to download image: {exc}"
+            else:
+                return "Image segment has neither url nor base64 data."
+
+            if not raw_bytes:
+                return "Downloaded image is empty."
+            if len(raw_bytes) > max_image_bytes:
+                return f"Image too large ({len(raw_bytes) // (1024 * 1024)}MB); limit is 20MB."
+
+            ext = _MIME_TO_EXT.get(mime_type, ".jpg")
+            fname_stem = _safe_filename(f"{entity}_{source}" if source else entity)
+            target_dir = self.image_dir / _safe_filename(game or "other")
+            target_dir.mkdir(parents=True, exist_ok=True)
+            target_file = target_dir / f"{fname_stem}{ext}"
+            target_file.write_bytes(raw_bytes)
+
+            file_hash = hashlib.sha256(raw_bytes).hexdigest()
+            image_id = f"{game or 'other'}/{fname_stem}"
+            rec = await self.image_store.upsert_image(
+                image_id=image_id,
+                title=f"{entity} 一图流",
+                file_path=str(target_file),
+                game=game,
+                category="infographic",
+                entity_name=entity,
+                aliases=aliases,
+                source=source,
+                version=version,
+                mime_type=mime_type,
+                file_hash=file_hash,
+            )
+            return (
+                f"Saved image '{rec.title}' (image_id={rec.image_id}, "
+                f"size={len(raw_bytes) // 1024}KB)."
+            )
+
+        if subcmd == "imgs":
+            if self.image_store is None:
+                return "Image store is not enabled."
+            imgs = (
+                await self.image_store.search_images(rest, limit=30)
+                if rest
+                else await self.image_store.list_images()
+            )
+            if not imgs:
+                return f"No images matching '{rest}'." if rest else "No images stored yet."
+            lines = [f"Stored images ({len(imgs)}):"]
+            for rec in imgs[:30]:
+                meta = " / ".join(p for p in (rec.source, rec.version) if p)
+                meta_str = f" [{meta}]" if meta else ""
+                alias_str = f" (别名: {','.join(rec.aliases)})" if rec.aliases else ""
+                lines.append(f"- {rec.image_id} | {rec.title}{meta_str}{alias_str}")
+            return "\n".join(lines)
+
+        if subcmd == "delimg":
+            if self.image_store is None:
+                return "Image store is not enabled."
+            if not rest:
+                return "Usage: /kb delimg <image_id>"
+            target_id = rest.strip()
+            existing = await self.image_store.get_image(target_id)
+            deleted = await self.image_store.delete_image(target_id)
+            if not deleted:
+                return f"Image '{target_id}' not found."
+            if existing is not None:
+                try:
+                    file_p = Path(existing.file_path).resolve()
+                    base_p = self.image_dir.resolve()
+                    if file_p.is_file() and file_p.is_relative_to(base_p):
+                        file_p.unlink()
+                except OSError as exc:
+                    logger.warning("Failed to remove image file %s: %s", existing.file_path, exc)
+            return f"Deleted image '{target_id}'."
+
         return (
             f"Unknown /kb subcommand '{subcmd}'. "
-            "Supported: add, list, delete, search."
+            "Supported: add, list, delete, search, addimg, imgs, delimg."
         )

@@ -71,6 +71,56 @@ class KBDocumentRecord:
     updated_at: datetime
 
 
+class KBImage(Base):
+    """Metadata index for locally stored knowledge-base images (infographics, build cards)."""
+
+    __tablename__ = "kb_images"
+
+    image_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    game: Mapped[str] = mapped_column(String(32), nullable=False, default="", index=True)
+    category: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="infographic", index=True
+    )
+    entity_name: Mapped[str] = mapped_column(String(256), nullable=False, default="", index=True)
+    aliases: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    source: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    version: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(64), nullable=False, default="image/jpeg")
+    file_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+@dataclass(slots=True)
+class KBImageRecord:
+    image_id: str
+    title: str
+    game: str
+    category: str
+    entity_name: str
+    aliases: list[str]
+    source: str
+    version: str
+    file_path: str
+    mime_type: str
+    file_hash: str
+    summary: str
+    created_at: datetime
+    updated_at: datetime
+
+
 class AccountBinding(Base):
     """Maps (platform, user_id, game) -> bound UID, region, and Fernet-encrypted cookies."""
 
@@ -452,6 +502,175 @@ class KBDocumentStore:
     async def delete_document(self, doc_id: str) -> bool:
         async with self._db.session_factory() as session:
             row = await session.get(KBDocument, doc_id)
+            if row is None:
+                return False
+            await session.delete(row)
+            await session.commit()
+            return True
+
+
+def _parse_aliases(raw: str) -> list[str]:
+    return [item.strip() for item in raw.replace("，", ",").split(",") if item.strip()]
+
+
+class KBImageStore:
+    """Persistent metadata index for locally stored KB images (disk file + DB metadata)."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    @staticmethod
+    def _to_record(row: KBImage) -> KBImageRecord:
+        return KBImageRecord(
+            image_id=row.image_id,
+            title=row.title,
+            game=row.game,
+            category=row.category,
+            entity_name=row.entity_name,
+            aliases=_parse_aliases(row.aliases),
+            source=row.source,
+            version=row.version,
+            file_path=row.file_path,
+            mime_type=row.mime_type,
+            file_hash=row.file_hash,
+            summary=row.summary,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+    async def list_hashes(self) -> dict[str, str]:
+        """Return `{image_id: file_hash}` for incremental image directory sync."""
+        async with self._db.session_factory() as session:
+            stmt = select(KBImage.image_id, KBImage.file_hash)
+            rows = (await session.execute(stmt)).all()
+            return {str(img_id): str(fhash) for img_id, fhash in rows}
+
+    async def upsert_image(
+        self,
+        *,
+        image_id: str,
+        title: str,
+        file_path: str,
+        game: str = "",
+        category: str = "infographic",
+        entity_name: str = "",
+        aliases: list[str] | str = "",
+        source: str = "",
+        version: str = "",
+        mime_type: str = "image/jpeg",
+        file_hash: str = "",
+        summary: str = "",
+    ) -> KBImageRecord:
+        now = datetime.now(UTC)
+        alias_str = (
+            ",".join(a.strip() for a in aliases if a.strip())
+            if isinstance(aliases, list)
+            else ",".join(_parse_aliases(aliases))
+        )
+        async with self._db.session_factory() as session:
+            row = await session.get(KBImage, image_id)
+            if row is None:
+                row = KBImage(
+                    image_id=image_id,
+                    title=title,
+                    game=game,
+                    category=category,
+                    entity_name=entity_name,
+                    aliases=alias_str,
+                    source=source,
+                    version=version,
+                    file_path=file_path,
+                    mime_type=mime_type,
+                    file_hash=file_hash,
+                    summary=summary,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.title = title
+                row.game = game
+                row.category = category
+                row.entity_name = entity_name
+                if alias_str:
+                    row.aliases = alias_str
+                if source:
+                    row.source = source
+                if version:
+                    row.version = version
+                row.file_path = file_path
+                row.mime_type = mime_type
+                row.file_hash = file_hash
+                if summary:
+                    row.summary = summary
+                row.updated_at = now
+            await session.commit()
+            await session.refresh(row)
+            return self._to_record(row)
+
+    async def get_image(self, image_id: str) -> KBImageRecord | None:
+        async with self._db.session_factory() as session:
+            row = await session.get(KBImage, image_id)
+            return self._to_record(row) if row is not None else None
+
+    async def list_images(
+        self,
+        *,
+        game: str | None = None,
+        category: str | None = None,
+    ) -> list[KBImageRecord]:
+        async with self._db.session_factory() as session:
+            stmt = select(KBImage).order_by(KBImage.updated_at.desc(), KBImage.image_id)
+            if game:
+                stmt = stmt.where(KBImage.game == game)
+            if category:
+                stmt = stmt.where(KBImage.category == category)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [self._to_record(r) for r in rows]
+
+    async def search_images(
+        self,
+        query: str,
+        *,
+        game: str | None = None,
+        limit: int = 3,
+    ) -> list[KBImageRecord]:
+        """Match images by entity name, aliases, title, image_id, source, or summary."""
+        q = query.strip().lower()
+        if not q or limit <= 0:
+            return []
+        records = await self.list_images(game=game)
+        scored: list[tuple[int, KBImageRecord]] = []
+        for rec in records:
+            entity_l = rec.entity_name.lower()
+            aliases_l = [a.lower() for a in rec.aliases]
+            title_l = rec.title.lower()
+            id_l = rec.image_id.lower()
+            summary_l = rec.summary.lower()
+            source_l = rec.source.lower()
+
+            score = 0
+            if q in (entity_l, id_l) or q in aliases_l:
+                score = 100
+            elif (
+                (entity_l and (q in entity_l or (len(entity_l) >= 2 and entity_l in q)))
+                or any(q in a or (len(a) >= 2 and a in q) for a in aliases_l)
+            ):
+                score = 80
+            elif q in title_l or q in id_l:
+                score = 60
+            elif q in summary_l or q in source_l:
+                score = 40
+
+            if score > 0:
+                scored.append((score, rec))
+
+        scored.sort(key=lambda item: (item[0], item[1].updated_at), reverse=True)
+        return [rec for _, rec in scored[:limit]]
+
+    async def delete_image(self, image_id: str) -> bool:
+        async with self._db.session_factory() as session:
+            row = await session.get(KBImage, image_id)
             if row is None:
                 return False
             await session.delete(row)

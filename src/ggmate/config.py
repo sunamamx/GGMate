@@ -113,6 +113,7 @@ class RAGConfig(BaseModel):
     chunk_size: int = 500
     chunk_overlap: int = 50
     top_k: int = 4
+    image_dir: str = "./data/kb_images"
 
 
 class MultimodalConfig(BaseModel):

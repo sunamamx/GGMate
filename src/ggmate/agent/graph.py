@@ -11,7 +11,7 @@ from langgraph.graph import END, START, StateGraph
 
 from ggmate.agent.llm import BaseLLMClient, ToolCallRequest
 from ggmate.agent.memory import MemoryManager
-from ggmate.core.events import MessageEvent, OutboundMessage, ToolContext
+from ggmate.core.events import MediaSegment, MessageEvent, OutboundMessage, ToolContext
 from ggmate.core.plugin_sdk import PluginRegistry
 
 logger = logging.getLogger(__name__)
@@ -25,8 +25,10 @@ DEFAULT_SYSTEM_PROMPT = (
     "You are GGMate, a helpful, concise, autonomous AI assistant specializing in "
     "Genshin Impact, Honkai: Star Rail, and general chat assistance. "
     "When a user asks for game stats, DPS calculations, real-time resin/stamina notes, "
-    "daily check-in, knowledge lookup, or reminders, invoke the appropriate tool rather than "
-    "guessing numbers. Never invent damage numbers or user cookies. Reply in the same language "
+    "daily check-in, knowledge lookup, build cards/infographics, or reminders, invoke the "
+    "appropriate tool rather than guessing numbers. When answering character build or team "
+    "comp questions, you may also call kb_find_image to attach a saved infographic card if "
+    "available. Never invent damage numbers or user cookies. Reply in the same language "
     "the user uses."
 )
 
@@ -49,6 +51,7 @@ class AgentState(TypedDict):
     messages: list[dict[str, Any]]
     pending_tool_calls: list[ToolCallRequest]
     steps: int
+    outbound_images: list[MediaSegment]
     final_reply: str
     error: str | None
 
@@ -221,11 +224,28 @@ class AutonomousAgent:
     async def _node_execute_tools(self, state: AgentState) -> dict[str, Any]:
         ctx = state["ctx"]
         new_messages = list(state["messages"])
+        outbound_images = list(state.get("outbound_images") or [])
 
         for tc in state["pending_tool_calls"]:
             try:
                 result = await self.registry.execute_tool(tc.name, tc.arguments, ctx)
-                content = _serialize_tool_result(result)
+                if isinstance(result, dict) and "_outbound_images" in result:
+                    sanitized = dict(result)
+                    raw_images = sanitized.pop("_outbound_images", None) or []
+                    for item in raw_images:
+                        if isinstance(item, MediaSegment):
+                            outbound_images.append(item)
+                        elif isinstance(item, dict):
+                            outbound_images.append(
+                                MediaSegment.from_image(
+                                    url=item.get("url"),
+                                    base64_data=item.get("base64_data"),
+                                    mime_type=str(item.get("mime_type") or "image/jpeg"),
+                                )
+                            )
+                    content = _serialize_tool_result(sanitized)
+                else:
+                    content = _serialize_tool_result(result)
             except Exception as exc:
                 logger.warning("Tool '%s' failed: %s", tc.name, exc)
                 content = json.dumps({"error": str(exc)}, ensure_ascii=False)
@@ -243,6 +263,7 @@ class AutonomousAgent:
             "messages": new_messages,
             "pending_tool_calls": [],
             "steps": state["steps"] + 1,
+            "outbound_images": outbound_images,
         }
 
     async def _node_save_memory(self, state: AgentState) -> dict[str, Any]:
@@ -297,6 +318,7 @@ class AutonomousAgent:
             "messages": [],
             "pending_tool_calls": [],
             "steps": 0,
+            "outbound_images": [],
             "final_reply": "",
             "error": None,
         }
@@ -304,9 +326,24 @@ class AutonomousAgent:
         try:
             final_state = await self._graph.ainvoke(initial_state)
             reply = (final_state.get("final_reply") or "").strip()
-            if not reply:
+            images = list(final_state.get("outbound_images") or [])
+            if not reply and not images:
                 return None
-            return OutboundMessage.reply_text(event, reply)
+            if not images:
+                return OutboundMessage.reply_text(event, reply)
+            segments: list[MediaSegment] = []
+            if reply:
+                segments.append(MediaSegment.from_text(reply))
+            segments.extend(images)
+            return OutboundMessage(
+                platform=event.platform,
+                bot_id=event.bot_id,
+                chat_type=event.chat_type,
+                channel_id=event.channel_id,
+                user_id=event.user_id,
+                reply_to_id=event.event_id,
+                segments=segments,
+            )
         except Exception as exc:
             logger.exception("AutonomousAgent graph execution failed: %s", exc)
             return OutboundMessage.reply_text(event, FALLBACK_ERROR_REPLY)

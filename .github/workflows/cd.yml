@@ -17,36 +17,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  verify-and-deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, zzh]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
+      - name: Run Ruff linter (local venv)
+        run: /opt/ggmate/.venv/bin/ruff check src tests
 
-      - name: Install package and dev dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-
-      - name: Run Ruff linter
-        run: ruff check src tests
-
-      - name: Run Pytest suite
-        run: pytest -v
-
-  deploy:
-    needs: verify
-    if: github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, linux, zzh]
-    steps:
-      - name: Checkout deploy script
-        uses: actions/checkout@v4
+      - name: Run Pytest suite (local venv)
+        env:
+          PYTHONPATH: src
+        run: /opt/ggmate/.venv/bin/pytest -q
 
       - name: Deploy to /opt/ggmate with health check and rollback
         env:

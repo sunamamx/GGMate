@@ -1,0 +1,218 @@
+"""FastAPI application factory and CLI entrypoint for GGMate."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI
+
+from ggmate import __version__
+from ggmate.adapters.mock_cli import MockCLIAdapter, build_mock_router
+from ggmate.adapters.onebot_v11 import OneBotV11Adapter
+from ggmate.adapters.qq_official import QQOfficialAdapter
+from ggmate.adapters.wechat_keaimao import WeChatKeAiMaoAdapter
+from ggmate.agent.graph import AutonomousAgent
+from ggmate.agent.llm import OpenAICompatibleLLMClient
+from ggmate.agent.memory import LongTermMemory, MemoryManager, ShortTermMemory, UserProfile  # noqa: F401
+from ggmate.agent.multimodal import MultimodalPipeline
+from ggmate.agent.rag import KnowledgeBase, WikiRAGPlugin
+from ggmate.api.push import build_push_router
+from ggmate.config import Settings, load_settings
+from ggmate.core.bus import EventBus
+from ggmate.core.guard import Guard
+from ggmate.core.plugin_sdk import PluginRegistry
+from ggmate.core.router import HybridRouter
+from ggmate.core.storage import AccountStore, Database
+from ggmate.plugins.hoyo_checkin.plugin import HoyoCheckinPlugin
+from ggmate.scheduler.engine import ReminderRecord, SchedulerEngine, SchedulerPlugin  # noqa: F401
+
+logger = logging.getLogger(__name__)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and wire the full GGMate FastAPI application (Parts 1-6)."""
+    cfg = settings or load_settings()
+
+    # Core storage & guard
+    db = Database(cfg.storage.database_url)
+    account_store = AccountStore(db, cfg.storage.secret_key)
+    guard = Guard(cfg.guard)
+
+    # Plugin registry & built-in Genshin/HSR plugins
+    registry = PluginRegistry(
+        services={
+            "settings": cfg,
+            "db": db,
+            "account_store": account_store,
+        }
+    )
+    registry.load_builtin_plugins(cfg.plugins.enabled)
+
+    # Optional RAG knowledge base plugin
+    knowledge_base: KnowledgeBase | None = None
+    if cfg.rag.enabled:
+        knowledge_base = KnowledgeBase.from_config(
+            cfg.rag,
+            api_key=cfg.llm.api_key,
+            base_url=cfg.llm.base_url,
+            database_url=cfg.storage.database_url,
+        )
+        registry.services["knowledge_base"] = knowledge_base
+        registry.register(WikiRAGPlugin(registry=registry, kb=knowledge_base))
+
+    # Multi-turn memory & multimodal pipeline
+    short_term = ShortTermMemory(
+        window_size=cfg.memory.short_term_window,
+        redis_url=cfg.memory.redis_url,
+    )
+    long_term = LongTermMemory(db=db, account_store=account_store)
+    memory = MemoryManager(short_term=short_term, long_term=long_term)
+    multimodal = MultimodalPipeline(config=cfg.multimodal, api_key=cfg.llm.api_key)
+
+    # Autonomous LangGraph Agent (wired when LLM API key or custom/local base_url is configured)
+    llm_client: OpenAICompatibleLLMClient | None = None
+    agent: AutonomousAgent | None = None
+    has_custom_base_url = bool(
+        cfg.llm.base_url and cfg.llm.base_url.rstrip("/") != "https://api.openai.com/v1"
+    )
+    if cfg.llm.api_key or has_custom_base_url:
+        llm_client = OpenAICompatibleLLMClient(cfg.llm)
+        agent = AutonomousAgent(
+            llm=llm_client,
+            registry=registry,
+            memory=memory,
+            max_steps=cfg.llm.max_steps,
+            multimodal_preprocessor=multimodal.preprocess_event,
+        )
+
+    # Hybrid router & EventBus
+    router = HybridRouter(
+        config=cfg.router,
+        registry=registry,
+        guard=guard,
+        ai_fallback_handler=agent.handle if agent is not None else None,
+    )
+    bus = EventBus(guard=guard, handler=router.route)
+
+    # Platform adapters
+    mock_adapter = MockCLIAdapter()
+    if cfg.adapters.mock_cli.enabled:
+        bus.register_adapter(mock_adapter)
+
+    onebot_adapter: OneBotV11Adapter | None = None
+    if cfg.adapters.onebot_v11.enabled:
+        onebot_adapter = OneBotV11Adapter(cfg.adapters.onebot_v11)
+        bus.register_adapter(onebot_adapter)
+
+    qq_adapter: QQOfficialAdapter | None = None
+    if cfg.adapters.qq_official.enabled:
+        qq_adapter = QQOfficialAdapter(cfg.adapters.qq_official)
+        bus.register_adapter(qq_adapter)
+
+    wechat_adapter: WeChatKeAiMaoAdapter | None = None
+    if cfg.adapters.wechat_keaimao.enabled:
+        wechat_adapter = WeChatKeAiMaoAdapter(cfg.adapters.wechat_keaimao)
+        bus.register_adapter(wechat_adapter)
+
+    # Unattended scheduler & /remind / set_reminder plugin
+    async def _summarize_news(title: str, body: str) -> str:
+        assert llm_client is not None
+        resp = await llm_client.chat(
+            [
+                {
+                    "role": "system",
+                    "content": "Summarize this game news item concisely in 1-2 sentences in the same language.",
+                },
+                {"role": "user", "content": f"Title: {title}\n\n{body}"},
+            ]
+        )
+        return resp.content.strip() or body
+
+    checkin_plugin = registry.plugins.get("hoyo_checkin")
+    scheduler_engine = SchedulerEngine(
+        config=cfg.scheduler,
+        db=db,
+        bus=bus,
+        checkin_plugin=checkin_plugin if isinstance(checkin_plugin, HoyoCheckinPlugin) else None,
+        summarizer=_summarize_news if llm_client is not None else None,
+    )
+    if cfg.scheduler.enabled:
+        registry.services["scheduler"] = scheduler_engine
+        registry.register(SchedulerPlugin(registry=registry, engine=scheduler_engine))
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await db.init_db()
+        await bus.start_adapters()
+        if qq_adapter is not None and cfg.adapters.qq_official.mode == "ws":
+            qq_adapter.start_ws_gateway(bus)
+        if cfg.scheduler.enabled:
+            await scheduler_engine.start()
+        logger.info("%s v%s started", cfg.app.name, __version__)
+        try:
+            yield
+        finally:
+            if cfg.scheduler.enabled:
+                await scheduler_engine.stop()
+            await bus.stop_adapters()
+            await multimodal.aclose()
+            if llm_client is not None:
+                await llm_client.aclose()
+            await db.close()
+            logger.info("%s stopped", cfg.app.name)
+
+    app = FastAPI(title=cfg.app.name, version=__version__, lifespan=lifespan)
+
+    # Expose shared runtime components on app.state
+    app.state.settings = cfg
+    app.state.db = db
+    app.state.account_store = account_store
+    app.state.guard = guard
+    app.state.registry = registry
+    app.state.router = router
+    app.state.bus = bus
+    app.state.memory = memory
+    app.state.multimodal = multimodal
+    app.state.knowledge_base = knowledge_base
+    app.state.agent = agent
+    app.state.scheduler = scheduler_engine
+    app.state.mock_adapter = mock_adapter
+    app.state.onebot_adapter = onebot_adapter
+    app.state.qq_adapter = qq_adapter
+    app.state.wechat_adapter = wechat_adapter
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "app": cfg.app.name,
+            "version": __version__,
+            "adapters": [p.value for p in bus.adapters],
+            "plugins": list(registry.plugins.keys()),
+            "tools": [t.name for t in registry.get_tools()],
+        }
+
+    # Mount enabled routers
+    if cfg.adapters.mock_cli.enabled:
+        app.include_router(build_mock_router(bus))
+    if onebot_adapter is not None:
+        app.include_router(onebot_adapter.build_router(bus))
+    if qq_adapter is not None:
+        app.include_router(qq_adapter.build_router(bus))
+    if wechat_adapter is not None:
+        app.include_router(wechat_adapter.build_router(bus))
+    if cfg.push_api.enabled:
+        app.include_router(build_push_router(bus, cfg.push_api.token))
+
+    return app
+
+
+def cli() -> None:
+    cfg = load_settings()
+    logging.basicConfig(level=getattr(logging, cfg.app.log_level.upper(), logging.INFO))
+    app = create_app(cfg)
+    uvicorn.run(app, host=cfg.app.host, port=cfg.app.port)

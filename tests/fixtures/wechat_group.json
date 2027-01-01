@@ -1,0 +1,12 @@
+{
+  "event": "EventGroupMsg",
+  "robot_wxid": "wxid_bot_001",
+  "robot_name": "GGMate",
+  "type": 1,
+  "from_wxid": "12345678@chatroom",
+  "from_name": "提瓦特交流群",
+  "final_from_wxid": "wxid_user_777",
+  "final_from_name": "荧",
+  "msg": "@GGMate 今日签到",
+  "msgid": "wc-msg-1001"
+}

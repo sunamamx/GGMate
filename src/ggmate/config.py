@@ -1,0 +1,231 @@
+"""Typed configuration loader combining YAML config and .env / environment variables."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field
+
+
+class AppConfig(BaseModel):
+    name: str = "GGMate"
+    host: str = "0.0.0.0"
+    port: int = 8000
+    log_level: str = "INFO"
+
+
+class StorageConfig(BaseModel):
+    database_url: str = "sqlite+aiosqlite:///./data/ggmate.db"
+    secret_key: str = "dev-insecure-change-me"
+
+
+class RateLimitConfig(BaseModel):
+    max_requests: int = 15
+    window_seconds: int = 60
+
+
+class GuardConfig(BaseModel):
+    owner_ids: list[str] = Field(default_factory=list)
+    ignored_groups: list[str] = Field(default_factory=list)
+    ignored_users: list[str] = Field(default_factory=list)
+    rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
+
+
+class GroupAITriggerConfig(BaseModel):
+    require_mention: bool = True
+    wake_words: list[str] = Field(default_factory=lambda: ["ggmate", "小助手"])
+
+
+class RouterConfig(BaseModel):
+    command_prefixes: list[str] = Field(default_factory=lambda: ["/", "#", "!"])
+    group_ai_trigger: GroupAITriggerConfig = Field(default_factory=GroupAITriggerConfig)
+
+
+class MockCLIAdapterConfig(BaseModel):
+    enabled: bool = True
+
+
+class OneBotAdapterConfig(BaseModel):
+    enabled: bool = False
+    ws_path: str = "/ws/onebot"
+    webhook_path: str = "/webhook/onebot"
+    api_base_url: str = "http://127.0.0.1:5700"
+    access_token: str = ""
+
+
+class QQOfficialAdapterConfig(BaseModel):
+    enabled: bool = False
+    mode: str = "webhook"  # "webhook" or "ws"
+    webhook_path: str = "/webhook/qq"
+    sandbox: bool = False
+    app_id: str = ""
+    client_secret: str = ""
+
+
+class WeChatAdapterConfig(BaseModel):
+    enabled: bool = False
+    webhook_path: str = "/webhook/wechat"
+    api_base_url: str = "http://127.0.0.1:8090"
+    api_token: str = ""
+
+
+class AdaptersConfig(BaseModel):
+    mock_cli: MockCLIAdapterConfig = Field(default_factory=MockCLIAdapterConfig)
+    onebot_v11: OneBotAdapterConfig = Field(default_factory=OneBotAdapterConfig)
+    qq_official: QQOfficialAdapterConfig = Field(default_factory=QQOfficialAdapterConfig)
+    wechat_keaimao: WeChatAdapterConfig = Field(default_factory=WeChatAdapterConfig)
+
+
+class LLMConfig(BaseModel):
+    api_key: str = ""
+    base_url: str = "https://api.openai.com/v1"
+    model: str = "gpt-4o-mini"
+    temperature: float = 0.3
+    max_tokens: int = 1024
+    timeout_seconds: int = 30
+    max_steps: int = 6
+
+
+class MemoryConfig(BaseModel):
+    short_term_window: int = 12
+    redis_url: str = ""
+
+
+class RAGConfig(BaseModel):
+    enabled: bool = True
+    backend: str = "chroma"  # "chroma", "pgvector", or "milvus"
+    persist_dir: str = "./data/chroma"
+    milvus_uri: str = "http://127.0.0.1:19530"
+    milvus_token: str = ""
+    milvus_db_name: str = "default"
+    milvus_collection: str = "ggmate_wiki"
+    embedding_model: str = "text-embedding-3-small"
+    chunk_size: int = 500
+    chunk_overlap: int = 50
+    top_k: int = 4
+
+
+class MultimodalConfig(BaseModel):
+    vision_enabled: bool = True
+    asr_base_url: str = ""
+    asr_model: str = "whisper-1"
+    tts_base_url: str = ""
+    tts_model: str = "tts-1"
+    tts_voice: str = "alloy"
+
+
+class NewsFeedConfig(BaseModel):
+    name: str
+    url: str
+    interval_minutes: int = 60
+    targets: list[dict[str, str]] = Field(default_factory=list)
+    summarize: bool = False
+
+
+class SchedulerConfig(BaseModel):
+    enabled: bool = True
+    timezone: str = "Asia/Shanghai"
+    auto_checkin_cron: str = "0 8 * * *"
+    notify_failure_only: bool = False
+    news_feeds: list[NewsFeedConfig] = Field(default_factory=list)
+
+
+class PushAPIConfig(BaseModel):
+    enabled: bool = True
+    token: str = ""
+
+
+class PluginsConfig(BaseModel):
+    enabled: list[str] = Field(
+        default_factory=lambda: ["system", "hoyo_query", "dps_calc", "hoyo_checkin"]
+    )
+    hoyo_query: dict[str, Any] = Field(
+        default_factory=lambda: {
+            "enka_base_url": "https://enka.network",
+            "cache_ttl_seconds": 180,
+        }
+    )
+
+
+class Settings(BaseModel):
+    app: AppConfig = Field(default_factory=AppConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
+    guard: GuardConfig = Field(default_factory=GuardConfig)
+    router: RouterConfig = Field(default_factory=RouterConfig)
+    adapters: AdaptersConfig = Field(default_factory=AdaptersConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    rag: RAGConfig = Field(default_factory=RAGConfig)
+    multimodal: MultimodalConfig = Field(default_factory=MultimodalConfig)
+    scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    push_api: PushAPIConfig = Field(default_factory=PushAPIConfig)
+    plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+
+
+def _load_dotenv_file(dotenv_path: Path) -> None:
+    """Minimal .env parser that sets missing environment variables without overriding existing ones."""
+    if not dotenv_path.is_file():
+        return
+    for raw_line in dotenv_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+def load_settings(
+    config_path: str | Path | None = None,
+    dotenv_path: str | Path | None = ".env",
+) -> Settings:
+    """Load Settings from YAML file (optional) overlaid with environment variables."""
+    if dotenv_path is not None:
+        _load_dotenv_file(Path(dotenv_path))
+
+    raw_data: dict[str, Any] = {}
+    resolved_path = config_path or os.environ.get("GGMATE_CONFIG") or "config.yaml"
+    cfg_file = Path(resolved_path)
+    if cfg_file.is_file():
+        loaded = yaml.safe_load(cfg_file.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            raw_data = loaded
+
+    settings = Settings.model_validate(raw_data)
+
+    # Apply standard environment variable overrides for secrets & deployment settings
+    if db_url := os.environ.get("DATABASE_URL"):
+        settings.storage.database_url = db_url
+    if secret_key := os.environ.get("GGMATE_SECRET_KEY"):
+        settings.storage.secret_key = secret_key
+    if llm_key := os.environ.get("LLM_API_KEY"):
+        settings.llm.api_key = llm_key
+    if llm_base := os.environ.get("LLM_BASE_URL"):
+        settings.llm.base_url = llm_base
+    if llm_model := os.environ.get("LLM_MODEL"):
+        settings.llm.model = llm_model
+    if push_token := os.environ.get("PUSH_API_TOKEN"):
+        settings.push_api.token = push_token
+    if ob_token := os.environ.get("ONEBOT_ACCESS_TOKEN"):
+        settings.adapters.onebot_v11.access_token = ob_token
+    if qq_app_id := os.environ.get("QQ_APP_ID"):
+        settings.adapters.qq_official.app_id = qq_app_id
+    if qq_secret := os.environ.get("QQ_CLIENT_SECRET"):
+        settings.adapters.qq_official.client_secret = qq_secret
+    if wc_token := os.environ.get("WECHAT_API_TOKEN"):
+        settings.adapters.wechat_keaimao.api_token = wc_token
+    if milvus_uri := os.environ.get("MILVUS_URI"):
+        settings.rag.milvus_uri = milvus_uri
+    if milvus_token := os.environ.get("MILVUS_TOKEN"):
+        settings.rag.milvus_token = milvus_token
+    if milvus_db := os.environ.get("MILVUS_DB_NAME"):
+        settings.rag.milvus_db_name = milvus_db
+    if milvus_col := os.environ.get("MILVUS_COLLECTION"):
+        settings.rag.milvus_collection = milvus_col
+
+    return settings

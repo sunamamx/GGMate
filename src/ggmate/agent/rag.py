@@ -1,0 +1,1172 @@
+"""Game Wiki RAG: chunking, document loaders, pluggable embedders/vector stores, and WikiRAGPlugin."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import re
+from abc import ABC, abstractmethod
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from openai import AsyncOpenAI
+from pydantic import BaseModel, Field
+
+from ggmate.config import RAGConfig
+from ggmate.core.events import MessageEvent, ToolContext
+from ggmate.core.plugin_sdk import BasePlugin, PluginRegistry, command, tool
+
+logger = logging.getLogger(__name__)
+
+_WORD_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]+", re.IGNORECASE)
+
+
+def chunk_text(
+    text: str,
+    chunk_size: int = 500,
+    chunk_overlap: int = 50,
+) -> list[str]:
+    """Split text into overlapping chunks, preferring natural paragraph/sentence boundaries."""
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be greater than 0")
+    if chunk_overlap < 0:
+        raise ValueError("chunk_overlap must be non-negative")
+    if chunk_overlap >= chunk_size:
+        raise ValueError("chunk_overlap must be smaller than chunk_size")
+
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= chunk_size:
+        return [cleaned]
+
+    chunks: list[str] = []
+    start = 0
+    total_len = len(cleaned)
+    min_break_offset = max(1, chunk_size // 2)
+
+    while start < total_len:
+        end = min(start + chunk_size, total_len)
+        if end < total_len:
+            window = cleaned[start:end]
+            split_at = -1
+            for sep in ("\n\n", "\n", "。", ". ", "! ", "? ", " "):
+                idx = window.rfind(sep)
+                if idx >= min_break_offset:
+                    split_at = start + idx + len(sep)
+                    break
+            if split_at > start:
+                end = split_at
+
+        piece = cleaned[start:end].strip()
+        if piece:
+            chunks.append(piece)
+
+        if end >= total_len:
+            break
+
+        next_start = max(end - chunk_overlap, start + 1)
+        start = next_start
+
+    return chunks
+
+
+def load_document_text(path: str | Path) -> str:
+    """Load plain text from a `.md`, `.txt`, or `.pdf` file."""
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"Document file not found: {file_path}")
+    if not file_path.is_file():
+        raise ValueError(f"Document path is not a file: {file_path}")
+
+    suffix = file_path.suffix.lower()
+    if suffix in {".md", ".markdown", ".txt"}:
+        return file_path.read_text(encoding="utf-8")
+
+    if suffix == ".pdf":
+        try:
+            from pypdf import PdfReader  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise ImportError(
+                "Loading PDF documents requires 'pypdf'. Install it with `pip install pypdf`."
+            ) from exc
+
+        reader = PdfReader(str(file_path))
+        pages: list[str] = []
+        for page in reader.pages:
+            extracted = page.extract_text() or ""
+            if extracted.strip():
+                pages.append(extracted.strip())
+        return "\n\n".join(pages)
+
+    raise ValueError(
+        f"Unsupported document extension '{suffix}'. Supported formats: .md, .txt, .pdf."
+    )
+
+
+def load_document(path: str | Path) -> tuple[str, str]:
+    """Load a document file and return `(title, content)`."""
+    file_path = Path(path)
+    text = load_document_text(file_path)
+    title = file_path.stem
+    if file_path.suffix.lower() in {".md", ".markdown"}:
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("# "):
+                heading = stripped[2:].strip()
+                if heading:
+                    title = heading
+                break
+    return title, text
+
+
+class DocumentChunk(BaseModel):
+    """A single indexed chunk belonging to a knowledge base document."""
+
+    chunk_id: str
+    doc_id: str
+    title: str
+    content: str
+    chunk_index: int = 0
+    source: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class SearchResult(BaseModel):
+    """A ranked vector search hit."""
+
+    chunk: DocumentChunk
+    score: float
+
+
+class DocumentInfo(BaseModel):
+    """Summary metadata for a document stored in the knowledge base."""
+
+    doc_id: str
+    title: str
+    source: str = ""
+    chunk_count: int = 0
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    """Compute exact cosine similarity between two equal-length float vectors."""
+    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+        return 0.0
+    dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=True))
+    norm_a = math.sqrt(sum(a * a for a in vec_a))
+    norm_b = math.sqrt(sum(b * b for b in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+class BaseEmbedder(ABC):
+    """Abstract async text embedder."""
+
+    dimension: int = 0
+
+    @abstractmethod
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """Embed a batch of texts into float vectors."""
+
+    async def embed_query(self, text: str) -> list[float]:
+        """Embed a single query string."""
+        vectors = await self.embed_texts([text])
+        return vectors[0] if vectors else []
+
+
+class OpenAICompatibleEmbedder(BaseEmbedder):
+    """Async embedder calling an OpenAI-compatible `/embeddings` endpoint."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str = "",
+        base_url: str = "https://api.openai.com/v1",
+        model: str = "text-embedding-3-small",
+        timeout_seconds: float = 30.0,
+        dimension: int = 1536,
+        client: AsyncOpenAI | None = None,
+    ) -> None:
+        self.model = model
+        self.dimension = dimension
+        if client is not None:
+            self._client = client
+        else:
+            self._client = AsyncOpenAI(
+                api_key=api_key or "not-set",
+                base_url=base_url or None,
+                timeout=timeout_seconds,
+            )
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        response = await self._client.embeddings.create(model=self.model, input=texts)
+        ordered = sorted(response.data, key=lambda item: item.index)
+        vectors = [list(item.embedding) for item in ordered]
+        if vectors:
+            self.dimension = len(vectors[0])
+        return vectors
+
+
+class HashEmbedder(BaseEmbedder):
+    """Deterministic lightweight bag-of-ngrams embedder for 100% offline use and tests."""
+
+    def __init__(self, dimension: int = 256) -> None:
+        if dimension <= 0:
+            raise ValueError("dimension must be positive")
+        self.dimension = dimension
+
+    def _extract_features(self, text: str) -> list[str]:
+        lowered = text.lower().strip()
+        if not lowered:
+            return []
+        features: list[str] = []
+        for token in _WORD_RE.findall(lowered):
+            if token.isascii():
+                features.append(f"w:{token}")
+                if len(token) >= 3:
+                    for i in range(len(token) - 2):
+                        features.append(f"c3:{token[i : i + 3]}")
+            else:
+                # CJK character unigrams and bigrams
+                for ch in token:
+                    features.append(f"zh1:{ch}")
+                for i in range(len(token) - 1):
+                    features.append(f"zh2:{token[i : i + 2]}")
+        return features
+
+    def embed_one(self, text: str) -> list[float]:
+        vec = [0.0] * self.dimension
+        features = self._extract_features(text)
+        if not features:
+            return vec
+
+        for feat in features:
+            digest = hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest()
+            raw_int = int.from_bytes(digest[:4], "little")
+            bucket = raw_int % self.dimension
+            sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+            weight = 2.0 if feat.startswith(("w:", "zh2:")) else 1.0
+            vec[bucket] += sign * weight
+
+        norm = math.sqrt(sum(v * v for v in vec))
+        if norm > 0.0:
+            vec = [v / norm for v in vec]
+        return vec
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        return [self.embed_one(t) for t in texts]
+
+
+class BaseVectorStore(ABC):
+    """Pluggable async vector store interface."""
+
+    @abstractmethod
+    async def upsert(
+        self,
+        chunks: list[DocumentChunk],
+        embeddings: list[list[float]],
+    ) -> None:
+        """Insert or update chunks and their embedding vectors."""
+
+    @abstractmethod
+    async def search(
+        self,
+        query_embedding: list[float],
+        top_k: int = 4,
+    ) -> list[SearchResult]:
+        """Return top-k chunks ranked by similarity."""
+
+    @abstractmethod
+    async def delete_document(self, doc_id: str) -> int:
+        """Delete all chunks belonging to `doc_id`; return deleted chunk count."""
+
+    @abstractmethod
+    async def list_documents(self) -> list[DocumentInfo]:
+        """List all indexed documents and their chunk counts."""
+
+
+class InMemoryVectorStore(BaseVectorStore):
+    """Zero-dependency in-memory vector store using exact cosine similarity."""
+
+    def __init__(self) -> None:
+        self._chunks: dict[str, DocumentChunk] = {}
+        self._vectors: dict[str, list[float]] = {}
+        self._doc_created: dict[str, datetime] = {}
+
+    async def upsert(
+        self,
+        chunks: list[DocumentChunk],
+        embeddings: list[list[float]],
+    ) -> None:
+        if len(chunks) != len(embeddings):
+            raise ValueError("chunks and embeddings must have identical lengths")
+        now = datetime.now(UTC)
+        for chunk, vec in zip(chunks, embeddings, strict=True):
+            self._chunks[chunk.chunk_id] = chunk
+            self._vectors[chunk.chunk_id] = list(vec)
+            self._doc_created.setdefault(chunk.doc_id, now)
+
+    async def search(
+        self,
+        query_embedding: list[float],
+        top_k: int = 4,
+    ) -> list[SearchResult]:
+        if top_k <= 0 or not self._chunks:
+            return []
+        scored: list[SearchResult] = []
+        for chunk_id, chunk in self._chunks.items():
+            vec = self._vectors.get(chunk_id)
+            if vec is None:
+                continue
+            score = cosine_similarity(query_embedding, vec)
+            scored.append(SearchResult(chunk=chunk, score=round(score, 6)))
+        scored.sort(key=lambda r: r.score, reverse=True)
+        return scored[:top_k]
+
+    async def delete_document(self, doc_id: str) -> int:
+        to_delete = [cid for cid, c in self._chunks.items() if c.doc_id == doc_id]
+        for cid in to_delete:
+            self._chunks.pop(cid, None)
+            self._vectors.pop(cid, None)
+        if to_delete:
+            self._doc_created.pop(doc_id, None)
+        return len(to_delete)
+
+    async def list_documents(self) -> list[DocumentInfo]:
+        grouped: dict[str, dict[str, Any]] = {}
+        for chunk in self._chunks.values():
+            entry = grouped.get(chunk.doc_id)
+            if entry is None:
+                grouped[chunk.doc_id] = {
+                    "doc_id": chunk.doc_id,
+                    "title": chunk.title,
+                    "source": chunk.source,
+                    "chunk_count": 1,
+                    "created_at": self._doc_created.get(chunk.doc_id, datetime.now(UTC)),
+                }
+            else:
+                entry["chunk_count"] += 1
+        return [DocumentInfo(**item) for item in grouped.values()]
+
+
+class ChromaVectorStore(BaseVectorStore):
+    """Optional ChromaDB persistent vector store (`[rag]` extra)."""
+
+    def __init__(
+        self,
+        *,
+        persist_dir: str = "./data/chroma",
+        collection_name: str = "ggmate_wiki",
+        client: Any = None,
+    ) -> None:
+        self.persist_dir = persist_dir
+        self.collection_name = collection_name
+        if client is not None:
+            self._client = client
+        else:
+            try:
+                import chromadb  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise ImportError(
+                    "ChromaVectorStore requires 'chromadb'. Install the `[rag]` extra."
+                ) from exc
+            Path(persist_dir).mkdir(parents=True, exist_ok=True)
+            self._client = chromadb.PersistentClient(path=persist_dir)
+
+        self._collection = self._client.get_or_create_collection(
+            name=collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+
+    async def upsert(
+        self,
+        chunks: list[DocumentChunk],
+        embeddings: list[list[float]],
+    ) -> None:
+        if not chunks:
+            return
+        if len(chunks) != len(embeddings):
+            raise ValueError("chunks and embeddings must have identical lengths")
+
+        ids = [c.chunk_id for c in chunks]
+        documents = [c.content for c in chunks]
+        metadatas = [
+            {
+                "doc_id": c.doc_id,
+                "title": c.title,
+                "source": c.source,
+                "chunk_index": c.chunk_index,
+                "metadata_json": json.dumps(c.metadata, ensure_ascii=False),
+            }
+            for c in chunks
+        ]
+        await asyncio.to_thread(
+            self._collection.upsert,
+            ids=ids,
+            embeddings=embeddings,
+            documents=documents,
+            metadatas=metadatas,
+        )
+
+    async def search(
+        self,
+        query_embedding: list[float],
+        top_k: int = 4,
+    ) -> list[SearchResult]:
+        if top_k <= 0:
+            return []
+        raw = await asyncio.to_thread(
+            self._collection.query,
+            query_embeddings=[query_embedding],
+            n_results=top_k,
+            include=["documents", "metadatas", "distances"],
+        )
+        ids_list = (raw.get("ids") or [[]])[0]
+        docs_list = (raw.get("documents") or [[]])[0]
+        metas_list = (raw.get("metadatas") or [[]])[0]
+        dists_list = (raw.get("distances") or [[]])[0]
+
+        results: list[SearchResult] = []
+        for cid, content, meta, dist in zip(
+            ids_list, docs_list, metas_list, dists_list, strict=False
+        ):
+            meta = meta or {}
+            extra_meta: dict[str, Any] = {}
+            raw_meta_json = meta.get("metadata_json")
+            if isinstance(raw_meta_json, str) and raw_meta_json:
+                try:
+                    extra_meta = json.loads(raw_meta_json)
+                except json.JSONDecodeError:
+                    extra_meta = {}
+            chunk = DocumentChunk(
+                chunk_id=str(cid),
+                doc_id=str(meta.get("doc_id", "")),
+                title=str(meta.get("title", "")),
+                content=str(content or ""),
+                chunk_index=int(meta.get("chunk_index", 0)),
+                source=str(meta.get("source", "")),
+                metadata=extra_meta,
+            )
+            score = round(1.0 - float(dist), 6) if dist is not None else 0.0
+            results.append(SearchResult(chunk=chunk, score=score))
+        return results
+
+    async def delete_document(self, doc_id: str) -> int:
+        existing = await asyncio.to_thread(
+            self._collection.get,
+            where={"doc_id": doc_id},
+            include=[],
+        )
+        ids = existing.get("ids") or []
+        if not ids:
+            return 0
+        await asyncio.to_thread(self._collection.delete, ids=ids)
+        return len(ids)
+
+    async def list_documents(self) -> list[DocumentInfo]:
+        existing = await asyncio.to_thread(self._collection.get, include=["metadatas"])
+        metas = existing.get("metadatas") or []
+        grouped: dict[str, dict[str, Any]] = {}
+        for meta in metas:
+            if not isinstance(meta, dict):
+                continue
+            doc_id = str(meta.get("doc_id", ""))
+            if not doc_id:
+                continue
+            entry = grouped.get(doc_id)
+            if entry is None:
+                grouped[doc_id] = {
+                    "doc_id": doc_id,
+                    "title": str(meta.get("title", "")),
+                    "source": str(meta.get("source", "")),
+                    "chunk_count": 1,
+                }
+            else:
+                entry["chunk_count"] += 1
+        return [DocumentInfo(**item) for item in grouped.values()]
+
+
+class PgVectorStore(BaseVectorStore):
+    """Optional PostgreSQL + pgvector backend using SQLAlchemy async."""
+
+    def __init__(
+        self,
+        *,
+        database_url: str = "",
+        table_name: str = "rag_document_chunks",
+        dimension: int = 1536,
+        engine: Any = None,
+    ) -> None:
+        try:
+            import pgvector.sqlalchemy  # noqa: F401  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise ImportError(
+                "PgVectorStore requires 'pgvector'. Install it with `pip install pgvector`."
+            ) from exc
+
+        from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table_name):
+            raise ValueError(f"Invalid SQL table name: {table_name!r}")
+
+        self.table_name = table_name
+        self.dimension = int(dimension)
+        if engine is not None:
+            self._engine: AsyncEngine = engine
+        else:
+            if not database_url:
+                raise ValueError("PgVectorStore requires either `database_url` or `engine`.")
+            self._engine = create_async_engine(database_url, future=True)
+
+    async def ensure_schema(self) -> None:
+        """Create the `vector` extension and chunks table if they do not exist."""
+        from sqlalchemy import text
+
+        async with self._engine.begin() as conn:
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            await conn.execute(
+                text(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {self.table_name} (
+                        chunk_id TEXT PRIMARY KEY,
+                        doc_id TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        chunk_index INTEGER NOT NULL DEFAULT 0,
+                        source TEXT NOT NULL DEFAULT '',
+                        metadata_json TEXT NOT NULL DEFAULT '{{}}',
+                        embedding vector({self.dimension}) NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                    """
+                )
+            )
+            await conn.execute(
+                text(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_id "
+                    f"ON {self.table_name} (doc_id)"
+                )
+            )
+
+    @staticmethod
+    def _vec_literal(vector: list[float]) -> str:
+        return "[" + ",".join(f"{v:.8f}" for v in vector) + "]"
+
+    async def upsert(
+        self,
+        chunks: list[DocumentChunk],
+        embeddings: list[list[float]],
+    ) -> None:
+        if not chunks:
+            return
+        if len(chunks) != len(embeddings):
+            raise ValueError("chunks and embeddings must have identical lengths")
+
+        from sqlalchemy import text
+
+        stmt = text(
+            f"""
+            INSERT INTO {self.table_name}
+                (chunk_id, doc_id, title, content, chunk_index, source, metadata_json, embedding)
+            VALUES
+                (:chunk_id, :doc_id, :title, :content, :chunk_index, :source, :metadata_json,
+                 CAST(:embedding AS vector))
+            ON CONFLICT (chunk_id) DO UPDATE SET
+                doc_id = EXCLUDED.doc_id,
+                title = EXCLUDED.title,
+                content = EXCLUDED.content,
+                chunk_index = EXCLUDED.chunk_index,
+                source = EXCLUDED.source,
+                metadata_json = EXCLUDED.metadata_json,
+                embedding = EXCLUDED.embedding
+            """
+        )
+        async with self._engine.begin() as conn:
+            for chunk, vec in zip(chunks, embeddings, strict=True):
+                await conn.execute(
+                    stmt,
+                    {
+                        "chunk_id": chunk.chunk_id,
+                        "doc_id": chunk.doc_id,
+                        "title": chunk.title,
+                        "content": chunk.content,
+                        "chunk_index": chunk.chunk_index,
+                        "source": chunk.source,
+                        "metadata_json": json.dumps(chunk.metadata, ensure_ascii=False),
+                        "embedding": self._vec_literal(vec),
+                    },
+                )
+
+    async def search(
+        self,
+        query_embedding: list[float],
+        top_k: int = 4,
+    ) -> list[SearchResult]:
+        if top_k <= 0:
+            return []
+        from sqlalchemy import text
+
+        stmt = text(
+            f"""
+            SELECT
+                chunk_id, doc_id, title, content, chunk_index, source, metadata_json,
+                1 - (embedding <=> CAST(:qvec AS vector)) AS score
+            FROM {self.table_name}
+            ORDER BY embedding <=> CAST(:qvec AS vector)
+            LIMIT :top_k
+            """
+        )
+        async with self._engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    stmt,
+                    {"qvec": self._vec_literal(query_embedding), "top_k": int(top_k)},
+                )
+            ).mappings().all()
+
+        results: list[SearchResult] = []
+        for row in rows:
+            extra_meta: dict[str, Any] = {}
+            raw_json = row.get("metadata_json") or "{}"
+            try:
+                extra_meta = json.loads(raw_json)
+            except json.JSONDecodeError:
+                extra_meta = {}
+            chunk = DocumentChunk(
+                chunk_id=str(row["chunk_id"]),
+                doc_id=str(row["doc_id"]),
+                title=str(row["title"]),
+                content=str(row["content"]),
+                chunk_index=int(row["chunk_index"]),
+                source=str(row["source"] or ""),
+                metadata=extra_meta,
+            )
+            results.append(SearchResult(chunk=chunk, score=round(float(row["score"]), 6)))
+        return results
+
+    async def delete_document(self, doc_id: str) -> int:
+        from sqlalchemy import text
+
+        stmt = text(f"DELETE FROM {self.table_name} WHERE doc_id = :doc_id")
+        async with self._engine.begin() as conn:
+            res = await conn.execute(stmt, {"doc_id": doc_id})
+            return int(res.rowcount or 0)
+
+    async def list_documents(self) -> list[DocumentInfo]:
+        from sqlalchemy import text
+
+        stmt = text(
+            f"""
+            SELECT doc_id, MAX(title) AS title, MAX(source) AS source,
+                   COUNT(*) AS chunk_count, MIN(created_at) AS created_at
+            FROM {self.table_name}
+            GROUP BY doc_id
+            ORDER BY MIN(created_at) DESC
+            """
+        )
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(stmt)).mappings().all()
+
+        return [
+            DocumentInfo(
+                doc_id=str(r["doc_id"]),
+                title=str(r["title"] or ""),
+                source=str(r["source"] or ""),
+                chunk_count=int(r["chunk_count"] or 0),
+                created_at=r["created_at"] or datetime.now(UTC),
+            )
+            for r in rows
+        ]
+
+
+class MilvusVectorStore(BaseVectorStore):
+    """Optional Milvus vector store (`[milvus]` extra), supporting Standalone and Milvus Lite."""
+
+    def __init__(
+        self,
+        *,
+        uri: str = "http://127.0.0.1:19530",
+        token: str = "",
+        db_name: str = "default",
+        collection_name: str = "ggmate_wiki",
+        dimension: int | None = None,
+        client: Any = None,
+    ) -> None:
+        self.uri = uri
+        self.token = token
+        self.db_name = db_name
+        self.collection_name = collection_name
+        self.dimension = dimension
+        if client is not None:
+            self._client = client
+        else:
+            try:
+                from pymilvus import MilvusClient  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise ImportError(
+                    "MilvusVectorStore requires 'pymilvus'. Install the `[milvus]` extra."
+                ) from exc
+            kwargs: dict[str, Any] = {"uri": uri}
+            if token:
+                kwargs["token"] = token
+            if db_name and not uri.endswith(".db"):
+                kwargs["db_name"] = db_name
+            self._client = MilvusClient(**kwargs)
+
+        self._collection_ready = False
+
+    def _ensure_collection_sync(self, dimension: int) -> None:
+        if self._collection_ready:
+            return
+        if not self._client.has_collection(self.collection_name):
+            self._client.create_collection(
+                collection_name=self.collection_name,
+                dimension=dimension,
+                primary_field_name="chunk_id",
+                id_type="string",
+                max_length=128,
+                vector_field_name="vector",
+                metric_type="COSINE",
+                auto_id=False,
+            )
+        self._collection_ready = True
+
+    def _has_collection_sync(self) -> bool:
+        if self._collection_ready:
+            return True
+        exists = bool(self._client.has_collection(self.collection_name))
+        if exists:
+            self._collection_ready = True
+        return exists
+
+    async def upsert(
+        self,
+        chunks: list[DocumentChunk],
+        embeddings: list[list[float]],
+    ) -> None:
+        if not chunks:
+            return
+        if len(chunks) != len(embeddings):
+            raise ValueError("chunks and embeddings must have identical lengths")
+
+        dim = len(embeddings[0]) if embeddings else (self.dimension or 1536)
+        await asyncio.to_thread(self._ensure_collection_sync, dim)
+
+        rows = [
+            {
+                "chunk_id": c.chunk_id,
+                "vector": list(vec),
+                "doc_id": c.doc_id,
+                "title": c.title,
+                "content": c.content,
+                "chunk_index": c.chunk_index,
+                "source": c.source,
+                "metadata_json": json.dumps(c.metadata, ensure_ascii=False),
+            }
+            for c, vec in zip(chunks, embeddings, strict=True)
+        ]
+        await asyncio.to_thread(
+            self._client.upsert,
+            collection_name=self.collection_name,
+            data=rows,
+        )
+
+    async def search(
+        self,
+        query_embedding: list[float],
+        top_k: int = 4,
+    ) -> list[SearchResult]:
+        if top_k <= 0:
+            return []
+        if not await asyncio.to_thread(self._has_collection_sync):
+            return []
+
+        raw = await asyncio.to_thread(
+            self._client.search,
+            collection_name=self.collection_name,
+            data=[list(query_embedding)],
+            limit=top_k,
+            output_fields=[
+                "doc_id",
+                "title",
+                "content",
+                "chunk_index",
+                "source",
+                "metadata_json",
+            ],
+        )
+        hits = raw[0] if raw else []
+        results: list[SearchResult] = []
+        for hit in hits:
+            entity = hit.get("entity") or {}
+            extra_meta: dict[str, Any] = {}
+            raw_meta_json = entity.get("metadata_json")
+            if isinstance(raw_meta_json, str) and raw_meta_json:
+                try:
+                    extra_meta = json.loads(raw_meta_json)
+                except json.JSONDecodeError:
+                    extra_meta = {}
+            chunk = DocumentChunk(
+                chunk_id=str(hit.get("id", "")),
+                doc_id=str(entity.get("doc_id", "")),
+                title=str(entity.get("title", "")),
+                content=str(entity.get("content", "")),
+                chunk_index=int(entity.get("chunk_index", 0)),
+                source=str(entity.get("source", "")),
+                metadata=extra_meta,
+            )
+            dist = hit.get("distance")
+            score = round(float(dist), 6) if dist is not None else 0.0
+            results.append(SearchResult(chunk=chunk, score=score))
+        return results
+
+    async def delete_document(self, doc_id: str) -> int:
+        if not await asyncio.to_thread(self._has_collection_sync):
+            return 0
+        expr = f"doc_id == {json.dumps(doc_id)}"
+        existing = await asyncio.to_thread(
+            self._client.query,
+            collection_name=self.collection_name,
+            filter=expr,
+            output_fields=["chunk_id"],
+            limit=16384,
+        )
+        if not existing:
+            return 0
+        await asyncio.to_thread(
+            self._client.delete,
+            collection_name=self.collection_name,
+            filter=expr,
+        )
+        return len(existing)
+
+    async def list_documents(self) -> list[DocumentInfo]:
+        if not await asyncio.to_thread(self._has_collection_sync):
+            return []
+        rows = await asyncio.to_thread(
+            self._client.query,
+            collection_name=self.collection_name,
+            filter='chunk_id != ""',
+            output_fields=["doc_id", "title", "source"],
+            limit=16384,
+        )
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in rows or []:
+            doc_id = str(row.get("doc_id", ""))
+            if not doc_id:
+                continue
+            entry = grouped.get(doc_id)
+            if entry is None:
+                grouped[doc_id] = {
+                    "doc_id": doc_id,
+                    "title": str(row.get("title", "")),
+                    "source": str(row.get("source", "")),
+                    "chunk_count": 1,
+                }
+            else:
+                entry["chunk_count"] += 1
+        return [DocumentInfo(**item) for item in grouped.values()]
+
+
+class KnowledgeBase:
+    """High-level RAG knowledge base orchestrating chunking, embedding, and vector storage."""
+
+    def __init__(
+        self,
+        *,
+        store: BaseVectorStore | None = None,
+        embedder: BaseEmbedder | None = None,
+        config: RAGConfig | None = None,
+    ) -> None:
+        self.config = config or RAGConfig()
+        self.store: BaseVectorStore = store or InMemoryVectorStore()
+        self.embedder: BaseEmbedder = embedder or HashEmbedder()
+
+    @classmethod
+    def from_config(
+        cls,
+        config: RAGConfig,
+        *,
+        api_key: str = "",
+        base_url: str = "https://api.openai.com/v1",
+        database_url: str = "",
+    ) -> KnowledgeBase:
+        embedder: BaseEmbedder
+        if api_key:
+            embedder = OpenAICompatibleEmbedder(
+                api_key=api_key,
+                base_url=base_url,
+                model=config.embedding_model,
+            )
+        else:
+            embedder = HashEmbedder()
+
+        store: BaseVectorStore
+        backend = (config.backend or "memory").lower()
+        if backend == "chroma":
+            try:
+                store = ChromaVectorStore(persist_dir=config.persist_dir)
+            except ImportError:
+                logger.warning(
+                    "chromadb not installed; falling back to InMemoryVectorStore for RAG."
+                )
+                store = InMemoryVectorStore()
+        elif backend == "pgvector":
+            try:
+                store = PgVectorStore(
+                    database_url=database_url,
+                    dimension=embedder.dimension or 1536,
+                )
+            except (ImportError, ValueError) as exc:
+                logger.warning(
+                    "PgVectorStore unavailable (%s); falling back to InMemoryVectorStore.",
+                    exc,
+                )
+                store = InMemoryVectorStore()
+        elif backend == "milvus":
+            try:
+                store = MilvusVectorStore(
+                    uri=config.milvus_uri,
+                    token=config.milvus_token,
+                    db_name=config.milvus_db_name,
+                    collection_name=config.milvus_collection,
+                    dimension=embedder.dimension or 1536,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "MilvusVectorStore unavailable (%s); falling back to InMemoryVectorStore.",
+                    exc,
+                )
+                store = InMemoryVectorStore()
+        else:
+            store = InMemoryVectorStore()
+
+        return cls(store=store, embedder=embedder, config=config)
+
+    async def add_text(
+        self,
+        title: str,
+        content: str,
+        *,
+        source: str = "",
+        doc_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> DocumentInfo:
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("Document title must not be empty")
+        pieces = chunk_text(
+            content,
+            chunk_size=self.config.chunk_size,
+            chunk_overlap=self.config.chunk_overlap,
+        )
+        if not pieces:
+            raise ValueError("Document content must not be empty")
+
+        resolved_doc_id = doc_id or uuid4().hex[:12]
+        extra_meta = dict(metadata or {})
+        chunks = [
+            DocumentChunk(
+                chunk_id=f"{resolved_doc_id}:{idx}",
+                doc_id=resolved_doc_id,
+                title=clean_title,
+                content=piece,
+                chunk_index=idx,
+                source=source,
+                metadata=extra_meta,
+            )
+            for idx, piece in enumerate(pieces)
+        ]
+        # Embed title + content together so title keywords boost retrieval recall.
+        embed_inputs = [f"{clean_title}\n{c.content}" for c in chunks]
+        embeddings = await self.embedder.embed_texts(embed_inputs)
+        await self.store.upsert(chunks, embeddings)
+        return DocumentInfo(
+            doc_id=resolved_doc_id,
+            title=clean_title,
+            source=source,
+            chunk_count=len(chunks),
+        )
+
+    async def add_file(
+        self,
+        path: str | Path,
+        *,
+        title: str | None = None,
+        doc_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> DocumentInfo:
+        file_path = Path(path)
+        detected_title, text = load_document(file_path)
+        final_title = (title or "").strip() or detected_title
+        return await self.add_text(
+            final_title,
+            text,
+            source=str(file_path),
+            doc_id=doc_id,
+            metadata=metadata,
+        )
+
+    async def list_documents(self) -> list[DocumentInfo]:
+        return await self.store.list_documents()
+
+    async def delete_document(self, doc_id: str) -> bool:
+        deleted = await self.store.delete_document(doc_id.strip())
+        return deleted > 0
+
+    async def search(
+        self,
+        query: str,
+        top_k: int | None = None,
+    ) -> list[SearchResult]:
+        clean_query = query.strip()
+        if not clean_query:
+            return []
+        k = self.config.top_k if top_k is None else top_k
+        query_vec = await self.embedder.embed_query(clean_query)
+        return await self.store.search(query_vec, top_k=k)
+
+
+class KBSearchInput(BaseModel):
+    query: str = Field(min_length=1, description="Search query for the game wiki knowledge base")
+    top_k: int = Field(default=4, ge=1, le=20, description="Maximum number of snippets to return")
+
+
+class WikiRAGPlugin(BasePlugin):
+    """Plugin exposing `kb_search` autonomous tool and owner-only `/kb` admin command."""
+
+    name = "wiki_rag"
+    version = "1.0.0"
+    description = "Game Wiki RAG knowledge base search and owner-only management."
+
+    def __init__(
+        self,
+        kb: KnowledgeBase | None = None,
+        registry: PluginRegistry | None = None,
+    ) -> None:
+        super().__init__(registry=registry)
+        self.kb = kb or KnowledgeBase()
+
+    @tool(
+        name="kb_search",
+        description=(
+            "Search the local game wiki & character build knowledge base for grounded guides, "
+            "artifact sets, team comps, and mechanics. Returns snippets with source titles and doc_ids."
+        ),
+        args_schema=KBSearchInput,
+    )
+    async def kb_search(self, args: KBSearchInput, ctx: ToolContext) -> dict[str, Any]:
+        del ctx  # Read-only shared knowledge base
+        hits = await self.kb.search(args.query, top_k=args.top_k)
+        formatted_results = [
+            {
+                "doc_id": h.chunk.doc_id,
+                "title": h.chunk.title,
+                "source": h.chunk.source,
+                "chunk_index": h.chunk.chunk_index,
+                "score": h.score,
+                "snippet": h.chunk.content,
+            }
+            for h in hits
+        ]
+        context_lines = [
+            f"[{item['doc_id']} | {item['title']}] (score={item['score']:.3f})\n{item['snippet']}"
+            for item in formatted_results
+        ]
+        return {
+            "query": args.query,
+            "count": len(formatted_results),
+            "results": formatted_results,
+            "context": "\n\n".join(context_lines),
+        }
+
+    @command(
+        "kb",
+        owner_only=True,
+        help=(
+            "Manage wiki knowledge base (owner only): "
+            "/kb add <title> | <content>, /kb list, /kb delete <doc_id>, /kb search <query>"
+        ),
+    )
+    async def cmd_kb(
+        self,
+        event: MessageEvent,
+        args_text: str,
+        ctx: ToolContext,
+    ) -> str:
+        del event, ctx
+        raw = args_text.strip()
+        if not raw:
+            return (
+                "Usage:\n"
+                "- /kb add <title> | <content>\n"
+                "- /kb list\n"
+                "- /kb delete <doc_id>\n"
+                "- /kb search <query>"
+            )
+
+        parts = raw.split(maxsplit=1)
+        subcmd = parts[0].lower()
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        if subcmd == "add":
+            if "|" not in rest:
+                return "Invalid syntax. Use: /kb add <title> | <content>"
+            title, _, content = rest.partition("|")
+            title = title.strip()
+            content = content.strip()
+            if not title or not content:
+                return "Both title and content are required. Use: /kb add <title> | <content>"
+            info = await self.kb.add_text(title, content, source="command:/kb")
+            return (
+                f"Added document '{info.title}' "
+                f"(doc_id={info.doc_id}, chunks={info.chunk_count})."
+            )
+
+        if subcmd == "list":
+            docs = await self.kb.list_documents()
+            if not docs:
+                return "Knowledge base is currently empty."
+            lines = [f"Indexed documents ({len(docs)}):"]
+            for doc in docs:
+                lines.append(f"- {doc.doc_id} | {doc.title} ({doc.chunk_count} chunks)")
+            return "\n".join(lines)
+
+        if subcmd == "delete":
+            if not rest:
+                return "Usage: /kb delete <doc_id>"
+            deleted = await self.kb.delete_document(rest)
+            if deleted:
+                return f"Deleted document '{rest}'."
+            return f"Document '{rest}' not found."
+
+        if subcmd == "search":
+            if not rest:
+                return "Usage: /kb search <query>"
+            hits = await self.kb.search(rest)
+            if not hits:
+                return f"No results found for: {rest}"
+            lines = [f"Search results for '{rest}':"]
+            for i, hit in enumerate(hits, start=1):
+                snippet = hit.chunk.content.replace("\n", " ")
+                if len(snippet) > 180:
+                    snippet = snippet[:177] + "..."
+                lines.append(
+                    f"{i}. [{hit.chunk.doc_id} | {hit.chunk.title}] "
+                    f"(score={hit.score:.3f}): {snippet}"
+                )
+            return "\n".join(lines)
+
+        return (
+            f"Unknown /kb subcommand '{subcmd}'. "
+            "Supported: add, list, delete, search."
+        )

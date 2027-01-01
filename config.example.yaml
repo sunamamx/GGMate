@@ -1,0 +1,98 @@
+app:
+  name: "GGMate"
+  host: "0.0.0.0"
+  port: 8000
+  log_level: "INFO"
+
+storage:
+  database_url: "sqlite+aiosqlite:///./data/ggmate.db"
+
+guard:
+  owner_ids:
+    - "owner_1"
+  ignored_groups: []
+  ignored_users: []
+  rate_limit:
+    max_requests: 15
+    window_seconds: 60
+
+router:
+  command_prefixes:
+    - "/"
+    - "#"
+    - "!"
+  group_ai_trigger:
+    require_mention: true
+    wake_words:
+      - "ggmate"
+      - "小助手"
+
+adapters:
+  mock_cli:
+    enabled: true
+  onebot_v11:
+    enabled: false
+    ws_path: "/ws/onebot"
+    webhook_path: "/webhook/onebot"
+    api_base_url: "http://127.0.0.1:5700"
+  qq_official:
+    enabled: false
+    mode: "webhook" # "webhook" or "ws"
+    webhook_path: "/webhook/qq"
+    sandbox: false
+  wechat_keaimao:
+    enabled: false
+    webhook_path: "/webhook/wechat"
+    api_base_url: "http://127.0.0.1:8090"
+
+llm:
+  base_url: "https://api.openai.com/v1"
+  model: "gpt-4o-mini"
+  temperature: 0.3
+  max_tokens: 1024
+  timeout_seconds: 30
+  max_steps: 6
+
+memory:
+  short_term_window: 12
+  redis_url: ""
+
+rag:
+  enabled: true
+  backend: "chroma" # "chroma", "pgvector", or "milvus"
+  persist_dir: "./data/chroma"
+  milvus_uri: "http://127.0.0.1:19530"
+  milvus_db_name: "default"
+  milvus_collection: "ggmate_wiki"
+  embedding_model: "text-embedding-3-small"
+  chunk_size: 500
+  chunk_overlap: 50
+  top_k: 4
+
+multimodal:
+  vision_enabled: true
+  asr_base_url: ""
+  asr_model: "whisper-1"
+  tts_base_url: ""
+  tts_model: "tts-1"
+  tts_voice: "alloy"
+
+scheduler:
+  enabled: true
+  timezone: "Asia/Shanghai"
+  auto_checkin_cron: "0 8 * * *"
+  notify_failure_only: false
+  news_feeds: []
+
+push_api:
+  enabled: true
+
+plugins:
+  enabled:
+    - "system"
+    - "hoyo_query"
+    - "dps_calc"
+    - "hoyo_checkin"
+  hoyo_query:
+    enka_base_url: "https://enka.network"
+    cache_ttl_seconds: 180

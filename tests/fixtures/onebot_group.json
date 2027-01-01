@@ -1,0 +1,17 @@
+{
+  "time": 1735689600,
+  "self_id": 100001,
+  "post_type": "message",
+  "message_type": "group",
+  "sub_type": "normal",
+  "message_id": 556677,
+  "group_id": 888999,
+  "user_id": 200002,
+  "raw_message": "[CQ:reply,id=99001][CQ:at,qq=100001] 查一下雷神面板 [CQ:image,url=https://example.com/raiden.png][CQ:record,url=https://example.com/voice.amr]",
+  "message": "[CQ:reply,id=99001][CQ:at,qq=100001] 查一下雷神面板 [CQ:image,url=https://example.com/raiden.png][CQ:record,url=https://example.com/voice.amr]",
+  "sender": {
+    "user_id": 200002,
+    "nickname": "Traveler",
+    "card": "群友旅行者"
+  }
+}

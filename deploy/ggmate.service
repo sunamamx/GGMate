@@ -1,0 +1,20 @@
+[Unit]
+Description=GGMate Autonomous AI Agent Bot
+After=network-online.target postgresql.service docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=swhite
+Group=swhite
+WorkingDirectory=/opt/ggmate
+Environment=GGMATE_CONFIG=/opt/ggmate/config.yaml
+EnvironmentFile=-/opt/ggmate/.env
+ExecStart=/opt/ggmate/.venv/bin/ggmate
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

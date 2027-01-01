@@ -1,0 +1,329 @@
+"""OneBot v11 adapter supporting HTTP Webhook, Reverse WebSocket, and HTTP/WS outbound."""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import re
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
+
+from ggmate.adapters.base import BaseAdapter
+from ggmate.config import OneBotAdapterConfig
+from ggmate.core.bus import EventBus
+from ggmate.core.events import (
+    ChatType,
+    MediaSegment,
+    MessageEvent,
+    OutboundMessage,
+    Platform,
+)
+
+logger = logging.getLogger(__name__)
+
+_CQ_TAG_RE = re.compile(r"\[CQ:([a-zA-Z0-9_.-]+)((?:,[^,\[\]]+=[^,\[\]]*)*)\]")
+
+
+def _cq_unescape(text: str) -> str:
+    return (
+        text.replace("&#91;", "[")
+        .replace("&#93;", "]")
+        .replace("&#44;", ",")
+        .replace("&amp;", "&")
+    )
+
+
+def parse_cq_string(raw: str) -> list[MediaSegment]:
+    """Parse a OneBot v11 CQ-code string into unified MediaSegment objects."""
+    segments: list[MediaSegment] = []
+    pos = 0
+    for match in _CQ_TAG_RE.finditer(raw):
+        if match.start() > pos:
+            text_part = _cq_unescape(raw[pos : match.start()])
+            if text_part:
+                segments.append(MediaSegment.from_text(text_part))
+
+        cq_type = match.group(1)
+        params_str = match.group(2)
+        params: dict[str, str] = {}
+        if params_str:
+            for item in params_str.lstrip(",").split(","):
+                if "=" in item:
+                    k, _, v = item.partition("=")
+                    params[k.strip()] = _cq_unescape(v)
+
+        seg = _onebot_segment_to_media(cq_type, params)
+        if seg is not None:
+            segments.append(seg)
+        pos = match.end()
+
+    if pos < len(raw):
+        tail = _cq_unescape(raw[pos:])
+        if tail:
+            segments.append(MediaSegment.from_text(tail))
+
+    return segments
+
+
+def parse_onebot_array(items: list[dict[str, Any]]) -> list[MediaSegment]:
+    """Parse a OneBot v11 array-format message into unified MediaSegment objects."""
+    segments: list[MediaSegment] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        seg_type = str(item.get("type", ""))
+        data = item.get("data") or {}
+        if not isinstance(data, dict):
+            continue
+        seg = _onebot_segment_to_media(seg_type, data)
+        if seg is not None:
+            segments.append(seg)
+    return segments
+
+
+def _onebot_segment_to_media(seg_type: str, data: dict[str, Any]) -> MediaSegment | None:
+    if seg_type == "text":
+        text = str(data.get("text", ""))
+        return MediaSegment.from_text(text) if text else None
+    if seg_type == "at":
+        qq = str(data.get("qq", ""))
+        return MediaSegment(type="at", target_id=qq)
+    if seg_type == "image":
+        url = data.get("url") or data.get("file")
+        return MediaSegment.from_image(url=str(url) if url else None)
+    if seg_type == "record":
+        url = data.get("url") or data.get("file")
+        return MediaSegment.from_audio(url=str(url) if url else None)
+    if seg_type == "reply":
+        msg_id = str(data.get("id", ""))
+        return MediaSegment(type="reply", target_id=msg_id)
+    if seg_type == "file":
+        url = data.get("url") or data.get("file")
+        return MediaSegment(type="file", url=str(url) if url else None)
+    return None
+
+
+def _media_to_onebot_segment(seg: MediaSegment) -> dict[str, Any] | None:
+    if seg.type == "text":
+        return {"type": "text", "data": {"text": seg.text or ""}}
+    if seg.type == "at":
+        return {"type": "at", "data": {"qq": seg.target_id or ""}}
+    if seg.type == "reply":
+        return {"type": "reply", "data": {"id": seg.target_id or ""}}
+    if seg.type == "image":
+        file_val = seg.url or (f"base64://{seg.base64_data}" if seg.base64_data else "")
+        return {"type": "image", "data": {"file": file_val}}
+    if seg.type == "audio":
+        file_val = seg.url or (f"base64://{seg.base64_data}" if seg.base64_data else "")
+        return {"type": "record", "data": {"file": file_val}}
+    if seg.type == "file":
+        return {"type": "file", "data": {"file": seg.url or ""}}
+    return None
+
+
+def _maybe_int(value: str) -> int | str:
+    return int(value) if value.isdigit() else value
+
+
+class OneBotV11Adapter(BaseAdapter):
+    """Adapter for OneBot v11 implementations (NapCat, LLOneBot, Lagrange, go-cqhttp)."""
+
+    platform: Platform = Platform.ONEBOT_V11
+
+    def __init__(
+        self,
+        config: OneBotAdapterConfig,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.config = config
+        self._external_client = http_client is not None
+        self._client: httpx.AsyncClient | None = http_client
+        self._ws: WebSocket | None = None
+        self.running: bool = False
+
+    async def start(self) -> None:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=15.0)
+        self.running = True
+
+    async def stop(self) -> None:
+        self.running = False
+        self._ws = None
+        if self._client is not None and not self._external_client:
+            await self._client.aclose()
+            self._client = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=15.0)
+        return self._client
+
+    def _verify_token(self, authorization: str | None, query_token: str | None = None) -> bool:
+        expected = self.config.access_token
+        if not expected:
+            return True
+        provided = ""
+        if authorization and authorization.lower().startswith("bearer "):
+            provided = authorization[7:].strip()
+        elif query_token:
+            provided = query_token.strip()
+        if not provided:
+            return False
+        return hmac.compare_digest(provided, expected)
+
+    def parse_event(self, payload: dict[str, Any]) -> MessageEvent | None:
+        """Normalize an inbound OneBot v11 event payload into MessageEvent."""
+        if payload.get("post_type") != "message":
+            return None
+
+        message_type = str(payload.get("message_type", "private"))
+        self_id = str(payload.get("self_id", "ggmate"))
+        user_id = str(payload.get("user_id", ""))
+        if message_type == "group":
+            chat_type = ChatType.GROUP
+            channel_id = str(payload.get("group_id", ""))
+        else:
+            chat_type = ChatType.PRIVATE
+            channel_id = user_id
+
+        sender = payload.get("sender") or {}
+        user_name = str(sender.get("card") or sender.get("nickname") or "")
+
+        raw_msg = payload.get("message")
+        if isinstance(raw_msg, list):
+            segments = parse_onebot_array(raw_msg)
+        elif isinstance(raw_msg, str):
+            segments = parse_cq_string(raw_msg)
+        else:
+            raw_fallback = str(payload.get("raw_message", ""))
+            segments = parse_cq_string(raw_fallback) if raw_fallback else []
+
+        is_mentioned = any(
+            seg.type == "at" and seg.target_id == self_id for seg in segments
+        )
+        clean_text = "".join(
+            seg.text for seg in segments if seg.type == "text" and seg.text
+        ).strip()
+        raw_text = str(payload.get("raw_message") or clean_text)
+
+        ts_val = payload.get("time")
+        timestamp = (
+            datetime.fromtimestamp(int(ts_val), tz=UTC)
+            if isinstance(ts_val, int | float)
+            else datetime.now(UTC)
+        )
+        event_id = str(payload["message_id"]) if payload.get("message_id") is not None else uuid4().hex
+
+        return MessageEvent(
+            event_id=event_id,
+            platform=self.platform,
+            bot_id=self_id,
+            chat_type=chat_type,
+            channel_id=channel_id,
+            user_id=user_id,
+            user_name=user_name,
+            raw_text=raw_text,
+            clean_text=clean_text,
+            segments=segments,
+            is_mentioned=is_mentioned,
+            timestamp=timestamp,
+            raw_payload=payload,
+        )
+
+    def build_outbound_payload(self, msg: OutboundMessage) -> tuple[str, dict[str, Any]]:
+        """Serialize OutboundMessage into OneBot v11 (action, params)."""
+        ob_segments: list[dict[str, Any]] = []
+        has_reply = any(seg.type == "reply" for seg in msg.segments)
+        if msg.reply_to_id and not has_reply:
+            ob_segments.append({"type": "reply", "data": {"id": msg.reply_to_id}})
+
+        for seg in msg.segments:
+            converted = _media_to_onebot_segment(seg)
+            if converted is not None:
+                ob_segments.append(converted)
+
+        if msg.chat_type == ChatType.GROUP:
+            action = "send_group_msg"
+            params: dict[str, Any] = {
+                "group_id": _maybe_int(msg.channel_id),
+                "message": ob_segments,
+            }
+        else:
+            action = "send_private_msg"
+            target_user = msg.user_id or msg.channel_id
+            params = {
+                "user_id": _maybe_int(target_user),
+                "message": ob_segments,
+            }
+        return action, params
+
+    async def send(self, msg: OutboundMessage) -> dict[str, Any]:
+        """Send an OutboundMessage via active Reverse WS or HTTP API."""
+        action, params = self.build_outbound_payload(msg)
+
+        if self._ws is not None:
+            echo = uuid4().hex
+            await self._ws.send_json({"action": action, "params": params, "echo": echo})
+            return {"ok": True, "transport": "ws", "action": action, "echo": echo, "params": params}
+
+        client = self._get_client()
+        url = f"{self.config.api_base_url.rstrip('/')}/{action}"
+        headers: dict[str, str] = {}
+        if self.config.access_token:
+            headers["Authorization"] = f"Bearer {self.config.access_token}"
+
+        resp = await client.post(url, json=params, headers=headers)
+        resp.raise_for_status()
+        data = resp.json() if resp.content else {}
+        return {"ok": True, "transport": "http", "action": action, "response": data}
+
+    def build_router(self, bus: EventBus) -> APIRouter:
+        """Create FastAPI router exposing OneBot HTTP webhook and Reverse WS endpoint."""
+        router = APIRouter(tags=["onebot_v11"])
+
+        @router.post(self.config.webhook_path)
+        async def onebot_webhook(request: Request) -> dict[str, Any]:
+            auth = request.headers.get("authorization")
+            query_token = request.query_params.get("access_token")
+            if not self._verify_token(auth, query_token):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid or missing OneBot access_token",
+                )
+
+            payload = await request.json()
+            event = self.parse_event(payload)
+            if event is None:
+                return {"status": "ignored"}
+
+            await bus.publish(event)
+            return {"status": "ok", "event_id": event.event_id}
+
+        @router.websocket(self.config.ws_path)
+        async def onebot_reverse_ws(websocket: WebSocket) -> None:
+            auth = websocket.headers.get("authorization")
+            query_token = websocket.query_params.get("access_token")
+            if not self._verify_token(auth, query_token):
+                await websocket.close(code=1008)
+                return
+
+            await websocket.accept()
+            self._ws = websocket
+            try:
+                while True:
+                    payload = await websocket.receive_json()
+                    if isinstance(payload, dict):
+                        event = self.parse_event(payload)
+                        if event is not None:
+                            await bus.publish(event)
+            except WebSocketDisconnect:
+                logger.info("OneBot Reverse WS client disconnected")
+            finally:
+                if self._ws is websocket:
+                    self._ws = None
+
+        return router

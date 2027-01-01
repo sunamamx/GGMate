@@ -1,0 +1,28 @@
+{
+  "time": 1735689700,
+  "self_id": 100001,
+  "post_type": "message",
+  "message_type": "private",
+  "sub_type": "friend",
+  "message_id": 556678,
+  "user_id": 300003,
+  "raw_message": "/status",
+  "message": [
+    {
+      "type": "text",
+      "data": {
+        "text": "/status "
+      }
+    },
+    {
+      "type": "image",
+      "data": {
+        "url": "https://example.com/pic.jpg"
+      }
+    }
+  ],
+  "sender": {
+    "user_id": 300003,
+    "nickname": "Paimon"
+  }
+}

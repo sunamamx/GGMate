@@ -1,0 +1,83 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ggmate"
+version = "3.0.0"
+description = "Lightweight, fully autonomous Python 3.12+ AI Agent Bot with built-in Genshin Impact & Honkai: Star Rail plugin pack."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12"
+authors = [
+    { name = "GGMate Contributors" },
+]
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "pyyaml>=6.0.2",
+    "httpx>=0.27.0",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "aiosqlite>=0.20.0",
+    "cryptography>=43.0.0",
+    "langgraph>=0.2.50",
+    "openai>=1.55.0",
+    "apscheduler>=3.10.4",
+    "websockets>=13.1",
+]
+
+[project.optional-dependencies]
+hoyo = [
+    "genshin>=1.7.0",
+    "mihomo>=1.0.0",
+]
+pg = [
+    "asyncpg>=0.30.0",
+    "pgvector>=0.3.6",
+]
+rag = [
+    "chromadb>=0.5.20",
+    "pypdf>=5.1.0",
+]
+milvus = [
+    "pymilvus>=2.5.0",
+    "pypdf>=5.1.0",
+]
+voice = [
+    "aiofiles>=24.1.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
+all = [
+    "ggmate[hoyo,pg,rag,milvus,voice]",
+]
+
+[project.scripts]
+ggmate = "ggmate.main:cli"
+ggmate-mock = "ggmate.adapters.mock_cli:run_cli"
+
+[project.urls]
+Homepage = "https://github.com/sunamamx/GGMate"
+Repository = "https://github.com/sunamamx/GGMate.git"
+Issues = "https://github.com/sunamamx/GGMate/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ggmate"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "B008"]

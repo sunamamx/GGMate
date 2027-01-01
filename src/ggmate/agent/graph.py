@@ -10,7 +10,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from ggmate.agent.llm import BaseLLMClient, ToolCallRequest
-from ggmate.agent.memory import MemoryManager
+from ggmate.agent.memory import MemoryManager, estimate_tokens
 from ggmate.core.events import ChatType, MediaSegment, MessageEvent, OutboundMessage, ToolContext
 from ggmate.core.group_chat import (
     GROUP_SAFETY_GUARDRAIL_PROMPT,
@@ -150,13 +150,25 @@ class AutonomousAgent:
         builder.add_edge("save_memory", END)
         return builder.compile()
 
+    def _use_group_timeline(self, ctx: ToolContext) -> bool:
+        return (
+            ctx.chat_type in (ChatType.GROUP, ChatType.GUILD_CHANNEL)
+            and self.group_chat is not None
+            and self.group_chat.config.ambient_window_size > 0
+        )
+
     async def _node_load_memory(self, state: AgentState) -> dict[str, Any]:
         ctx = state["ctx"]
+        use_group_timeline = self._use_group_timeline(ctx)
+        if use_group_timeline and self.group_chat is not None:
+            await self.group_chat.hydrate_ambient(ctx.platform.value, ctx.channel_id)
+
         history, memory_ctx = await self.memory.load_context(
             platform=ctx.platform.value,
             chat_type=ctx.chat_type.value,
             channel_id=ctx.channel_id,
             user_id=ctx.user_id,
+            include_short_term=not use_group_timeline,
         )
 
         sys_prompt = self.system_prompt
@@ -306,14 +318,21 @@ class AutonomousAgent:
         if state.get("error") or not final_reply or _is_skip_reply(final_reply):
             return {}
         ctx = state["ctx"]
+        # In group chats with ambient timeline enabled, HybridRouter records the reply into
+        # the unified group timeline so we avoid duplicating turns in per-user ShortTermMemory.
+        if self._use_group_timeline(ctx):
+            return {}
         try:
+            sys_msg = state["messages"][0].get("content", "") if state.get("messages") else ""
             await self.memory.save_turn(
                 platform=ctx.platform.value,
                 chat_type=ctx.chat_type.value,
                 channel_id=ctx.channel_id,
                 user_id=ctx.user_id,
                 user_text=state["user_text"],
-                assistant_text=state["final_reply"],
+                assistant_text=final_reply,
+                user_segments=state["event"].segments,
+                extra_tokens=estimate_tokens(str(sys_msg)),
             )
         except Exception as exc:
             logger.warning("Failed to persist conversation turn to memory: %s", exc)

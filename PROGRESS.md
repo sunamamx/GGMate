@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **73 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、RAG 分域分类过滤与叙事长切块、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片与原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **79 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片与原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -64,7 +64,15 @@
   - 将默认主命令前缀调整为 `#`（仍向下兼容 `/` 与 `!`），统一更新所有内置插件的 `#help` 菜单与用法提示文案。
   - 新增 `src/ggmate/core/group_chat.py`（`GroupChatManager` + `GroupChatPlugin`），落地**群聊旁听记忆**（每群缓存最近 20 条记录）、**3 态主动闲聊状态机**（`IDLE` 默认 `0.3` 概率触发 → `ACTIVE` 5 分钟自由聊 → `COOLDOWN` 2 分钟冷却；`@` 优先并激活自由聊）、**两层防键政围栏**（敏感词硬拦截 + 旁听历史过滤 + Prompt 红线与 `[SKIP]` 静默跳过）、**引用计数并发防抢答锁**与管理员热开关 `#chat on|off|status`。
   - 修复 `OneBotV11Adapter` 反向 WebSocket 接收循环阻塞问题，改为非阻塞任务派发，避免机器人思考期间积压的群消息在回复后连环刷屏；新增 `tests/test_group_chat.py`（5 条用例）。
-- **RAG 分域检索与原神世界观/书籍/故事库（待提交部署）**：
+- **多数据源扩展与父子文档（Small-to-Big）RAG 重建（`598a1f8` / `353617a`，已上线 `zzh`）**：
+  - 新增 `scripts/fetch_genshin_mechanics.py`（GitHub Tree/Contents API 零认证抓取 KQM TCL 319 篇 + gcsim 机制 5 篇 + KQM 主站攻略 209 篇）与 `fetch_genshin_lore.py` BWIKI 魔神/世界/传说任务支持（新增 40 篇世界观 + 306 篇魔神任务 + 95 篇世界任务），知识库扩展至 **3,095 篇文档**。
+  - 落地**父子文档（Small-to-Big）RAG**：长文先按父块（1000 字叙事 / 750 字攻略）切分，再拆为 ~280 字精准子块入向量库检索，命中后按 `parent_id` 去重并提升返回完整父块；配合 RX 6950 XT 独显容器（`llama-emb-dgpu` on `:8081`，重建后停机保留不自启）全量重建 Milvus 索引至 **119,074 个父子分块**，并完成线上常驻集显 `:8083` 检索实测验证。
+- **上下文窗口优化与 OneBot 超长回复合并转发（待提交部署）**：
+  - **Redis 12h 滑动 TTL 短期上下文**：`ShortTermMemory` 与 `GroupChatManager` 统一支持 Redis 持久化与 12 小时滑动过期（`ttl_seconds: 43200`，服务重启不失忆，不可用时平滑降级内存并在停机时自动 `aclose()`）。
+  - **150k 阈值异步滚动压缩与媒体索引**：适配 1M 上下文模型，估算上下文超过 `compress_threshold_tokens`（默认 `150000`）时后台异步压缩，保留最近 **10 条**原文并将更早历史合并入 `[Earlier Conversation Summary]`；单条助手回复超过 `600` 字后台异步压缩为 `[长回复摘要]`（私聊与群聊均生效）；图片/文件/语音入历史时自动转为 `[图片索引:...]` / `[文件索引:...]` 轻量占位。
+  - **群聊双窗口去重**：群聊启用旁听时间线时不再重复写入/加载个人 `ShortTermMemory`；审查修复了重启后首条群消息在 `hydrate_ambient` 与 `record_user_message` 之间的时序重复问题，以及群聊超长回复未走异步摘要的问题。
+  - **OneBot v11 合并转发防刷屏**：回复超过 `320` 字（`forward_threshold_chars: 320`）自动走 `send_group_forward_msg` / `send_private_forward_msg`（按段落拆节点，附带图片一并收入转发卡片，接口异常时自动降级普通消息）；新增 `tests/test_context_management.py`（6 条用例）。
+- **RAG 分域检索与原神世界观/书籍/故事库（已上线 `zzh`）**：
   - 为 `BaseVectorStore` / `InMemoryVectorStore` / `ChromaVectorStore` / `PgVectorStore` / `MilvusVectorStore`（支持 `hybrid_search` 与 `search` 动态标量 `expr` 过滤）和 `KnowledgeBase.search` 新增 `scope`（`gameplay` / `lore` / `all`）与 `game` 过滤，隔离攻略数值与世界观/书籍考据，防止跨领域召回污染；`kb_search` 工具支持按意图自动路由，并对 `lore_analysis` 自动标注 `[社区考据/非官方实锤]`。
   - 为叙事类文档（`book` / `story` / `lore` / `lore_analysis`）启用自适应长切块（`chunk_size >= 850`、`overlap >= 100`）；更新 `scripts/ingest_kb.py` 目录映射。
   - 新增 `scripts/fetch_genshin_lore.py`，支持零认证批量抓取原神全量游戏内书籍（Yatta API，625 本）、角色故事（140 角色）、武器故事（282 把）、圣遗物 5 件套故事（65 套）及 BWIKI 北陆图书馆世界观/编年史词条；新增 `scripts/fetch_miyoushe_lore.py`，支持从米游社 `#考据` 话题、原学关键词与指定作者 UID 抓取社区考据帖（含热度/时效/字数/非考据标题四道过滤与 Quill Delta 转 Markdown），以 `category: lore_analysis` 独立入库；新增 `tests/test_rag_scope.py`（5 条用例）。

@@ -130,6 +130,45 @@ def _maybe_int(value: str) -> int | str:
     return int(value) if value.isdigit() else value
 
 
+def _split_forward_chunks(text: str, *, max_chunk_chars: int = 800) -> list[str]:
+    """Split long reply text into readable paragraph-grouped nodes for forward messages."""
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    paragraphs = [p.strip() for p in re.split(r"\n{2,}", cleaned) if p.strip()]
+    chunks: list[str] = []
+    current = ""
+    for para in paragraphs:
+        if len(para) > max_chunk_chars:
+            if current:
+                chunks.append(current)
+                current = ""
+            start = 0
+            while start < len(para):
+                end = min(start + max_chunk_chars, len(para))
+                if end < len(para):
+                    nl = para.rfind("\n", start, end)
+                    if nl > start + max_chunk_chars // 2:
+                        end = nl + 1
+                piece = para[start:end].strip()
+                if piece:
+                    chunks.append(piece)
+                start = end
+            continue
+
+        candidate = f"{current}\n\n{para}" if current else para
+        if len(candidate) <= max_chunk_chars:
+            current = candidate
+        else:
+            if current:
+                chunks.append(current)
+            current = para
+
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 class OneBotV11Adapter(BaseAdapter):
     """Adapter for OneBot v11 implementations (NapCat, LLOneBot, Lagrange, go-cqhttp)."""
 
@@ -235,8 +274,16 @@ class OneBotV11Adapter(BaseAdapter):
             raw_payload=payload,
         )
 
-    def build_outbound_payload(self, msg: OutboundMessage) -> tuple[str, dict[str, Any]]:
-        """Serialize OutboundMessage into OneBot v11 (action, params)."""
+    def _should_use_forward(self, msg: OutboundMessage) -> bool:
+        threshold = self.config.forward_threshold_chars
+        if threshold <= 0:
+            return False
+        text = "".join(
+            seg.text for seg in msg.segments if seg.type == "text" and seg.text
+        ).strip()
+        return len(text) > threshold
+
+    def _build_normal_outbound_payload(self, msg: OutboundMessage) -> tuple[str, dict[str, Any]]:
         ob_segments: list[dict[str, Any]] = []
         has_reply = any(seg.type == "reply" for seg in msg.segments)
         if msg.reply_to_id and not has_reply:
@@ -262,10 +309,64 @@ class OneBotV11Adapter(BaseAdapter):
             }
         return action, params
 
-    async def send(self, msg: OutboundMessage) -> dict[str, Any]:
-        """Send an OutboundMessage via active Reverse WS or HTTP API."""
-        action, params = self.build_outbound_payload(msg)
+    def _build_forward_outbound_payload(self, msg: OutboundMessage) -> tuple[str, dict[str, Any]]:
+        sender_name = self.config.forward_sender_name or "GGMate"
+        sender_uin = msg.bot_id if (msg.bot_id and msg.bot_id.isdigit()) else self.config.forward_sender_uin
 
+        text_body = "".join(
+            seg.text for seg in msg.segments if seg.type == "text" and seg.text
+        ).strip()
+        nodes: list[dict[str, Any]] = []
+        for chunk in _split_forward_chunks(text_body):
+            nodes.append(
+                {
+                    "type": "node",
+                    "data": {
+                        "name": sender_name,
+                        "uin": sender_uin,
+                        "content": [{"type": "text", "data": {"text": chunk}}],
+                    },
+                }
+            )
+
+        for seg in msg.segments:
+            if seg.type in ("text", "reply", "at"):
+                continue
+            converted = _media_to_onebot_segment(seg)
+            if converted is not None:
+                nodes.append(
+                    {
+                        "type": "node",
+                        "data": {
+                            "name": sender_name,
+                            "uin": sender_uin,
+                            "content": [converted],
+                        },
+                    }
+                )
+
+        if msg.chat_type == ChatType.GROUP:
+            action = "send_group_forward_msg"
+            params: dict[str, Any] = {
+                "group_id": _maybe_int(msg.channel_id),
+                "messages": nodes,
+            }
+        else:
+            action = "send_private_forward_msg"
+            target_user = msg.user_id or msg.channel_id
+            params = {
+                "user_id": _maybe_int(target_user),
+                "messages": nodes,
+            }
+        return action, params
+
+    def build_outbound_payload(self, msg: OutboundMessage) -> tuple[str, dict[str, Any]]:
+        """Serialize OutboundMessage into OneBot v11 (action, params)."""
+        if self._should_use_forward(msg):
+            return self._build_forward_outbound_payload(msg)
+        return self._build_normal_outbound_payload(msg)
+
+    async def _dispatch_action(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
         if self._ws is not None:
             echo = uuid4().hex
             await self._ws.send_json({"action": action, "params": params, "echo": echo})
@@ -281,6 +382,22 @@ class OneBotV11Adapter(BaseAdapter):
         resp.raise_for_status()
         data = resp.json() if resp.content else {}
         return {"ok": True, "transport": "http", "action": action, "response": data}
+
+    async def send(self, msg: OutboundMessage) -> dict[str, Any]:
+        """Send an OutboundMessage via active Reverse WS or HTTP API."""
+        action, params = self.build_outbound_payload(msg)
+        try:
+            return await self._dispatch_action(action, params)
+        except Exception as exc:
+            if action in ("send_group_forward_msg", "send_private_forward_msg"):
+                logger.warning(
+                    "OneBot forward send (%s) failed (%s); falling back to normal message.",
+                    action,
+                    exc,
+                )
+                fallback_action, fallback_params = self._build_normal_outbound_payload(msg)
+                return await self._dispatch_action(fallback_action, fallback_params)
+            raise
 
     def build_router(self, bus: EventBus) -> APIRouter:
         """Create FastAPI router exposing OneBot HTTP webhook and Reverse WS endpoint."""

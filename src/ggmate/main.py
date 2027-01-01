@@ -95,27 +95,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         )
 
-    # Multi-turn memory & multimodal pipeline
-    short_term = ShortTermMemory(
-        window_size=cfg.memory.short_term_window,
-        redis_url=cfg.memory.redis_url,
-    )
-    long_term = LongTermMemory(db=db, account_store=account_store)
-    memory = MemoryManager(short_term=short_term, long_term=long_term)
-    multimodal = MultimodalPipeline(config=cfg.multimodal, api_key=cfg.llm.api_key)
-
-    # Group ambient memory & proactive chat controller
-    group_chat = GroupChatManager(cfg.router.proactive_chat)
-    registry.register(GroupChatPlugin(manager=group_chat))
-
-    # Autonomous LangGraph Agent (wired when LLM API key or custom/local base_url is configured)
+    # Autonomous LLM client (initialized early so memory summarizer and scheduler can share it)
     llm_client: OpenAICompatibleLLMClient | None = None
-    agent: AutonomousAgent | None = None
     has_custom_base_url = bool(
         cfg.llm.base_url and cfg.llm.base_url.rstrip("/") != "https://api.openai.com/v1"
     )
     if cfg.llm.api_key or has_custom_base_url:
         llm_client = OpenAICompatibleLLMClient(cfg.llm)
+
+    async def _summarize_memory(prompt: str) -> str:
+        assert llm_client is not None
+        resp = await llm_client.chat(
+            [
+                {
+                    "role": "system",
+                    "content": "你是一个精炼的上下文压缩助手，只输出简洁准确的中文摘要，不要额外寒暄。",
+                },
+                {"role": "user", "content": prompt},
+            ]
+        )
+        return (resp.content or "").strip()
+
+    # Multi-turn memory & multimodal pipeline
+    memory = MemoryManager.from_config(
+        cfg.memory,
+        db=db,
+        account_store=account_store,
+        summarizer=_summarize_memory if llm_client is not None else None,
+    )
+    multimodal = MultimodalPipeline(config=cfg.multimodal, api_key=cfg.llm.api_key)
+
+    # Group ambient memory & proactive chat controller
+    group_chat = GroupChatManager(
+        cfg.router.proactive_chat,
+        redis_url=cfg.memory.redis_url,
+        ttl_seconds=cfg.memory.ttl_seconds,
+        summarizer=_summarize_memory if llm_client is not None else None,
+        assistant_summary_threshold_chars=cfg.memory.assistant_summary_threshold_chars,
+    )
+    registry.register(GroupChatPlugin(manager=group_chat))
+
+    agent: AutonomousAgent | None = None
+    if llm_client is not None:
         agent = AutonomousAgent(
             llm=llm_client,
             registry=registry,
@@ -198,6 +219,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await bus.stop_adapters()
             await card_renderer.aclose()
             await multimodal.aclose()
+            await memory.short_term.aclose()
+            await group_chat.aclose()
             if llm_client is not None:
                 await llm_client.aclose()
             await db.close()

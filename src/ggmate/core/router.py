@@ -92,6 +92,7 @@ class HybridRouter:
         if event.chat_type in (ChatType.GROUP, ChatType.GUILD_CHANNEL):
             explicit = self._should_trigger_group_ai(event)
             if self.group_chat is not None:
+                await self.group_chat.hydrate_ambient(event.platform.value, event.channel_id)
                 self.group_chat.record_user_message(event)
                 decision = self.group_chat.evaluate(event, explicitly_triggered=explicit)
                 if not decision.should_reply:

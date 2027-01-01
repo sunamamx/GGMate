@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import random
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
+from ggmate.agent.memory import SummaryCallback, format_media_index_text
 from ggmate.config import ProactiveChatConfig
 from ggmate.core.events import ChatType, MessageEvent, ToolContext
 from ggmate.core.plugin_sdk import BasePlugin, command
@@ -91,6 +94,8 @@ class GroupSessionState:
     state_until: float = 0.0
     in_flight_count: int = 0
     enabled_override: bool | None = None
+    last_ambient_at: float = 0.0
+    hydrated_from_redis: bool = False
 
     @property
     def in_flight(self) -> bool:
@@ -120,11 +125,34 @@ class GroupChatManager:
         *,
         clock: Callable[[], float] = time.monotonic,
         rng: Callable[[], float] = random.random,
+        redis_url: str = "",
+        ttl_seconds: int = 43200,
+        redis_client: Any = None,
+        summarizer: SummaryCallback | None = None,
+        assistant_summary_threshold_chars: int = 600,
     ) -> None:
         self.config = config
         self._clock = clock
         self._rng = rng
+        self.ttl_seconds = max(60, int(ttl_seconds))
+        self.summarizer = summarizer
+        self.assistant_summary_threshold_chars = max(0, int(assistant_summary_threshold_chars))
         self._sessions: dict[tuple[str, str], GroupSessionState] = {}
+        self._redis: Any = redis_client
+        self._owns_redis: bool = redis_client is None
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+        if self._redis is None and redis_url:
+            try:
+                import redis.asyncio as aioredis  # type: ignore[import-not-found]
+
+                self._redis = aioredis.from_url(redis_url, decode_responses=True)
+            except Exception as exc:
+                logger.warning(
+                    "Redis group ambient memory unavailable (%s); falling back to in-memory window.",
+                    exc,
+                )
+                self._redis = None
 
         keywords: list[str] = []
         if config.enable_default_safety_filter:
@@ -132,6 +160,168 @@ class GroupChatManager:
         keywords.extend(k.strip() for k in config.blocked_keywords if k and k.strip())
         # Deduplicate while preserving order, store lowercase for case-insensitive matching
         self._blocked_keywords: tuple[str, ...] = tuple(dict.fromkeys(k.lower() for k in keywords))
+
+    @staticmethod
+    def _redis_ambient_key(platform: str, channel_id: str) -> str:
+        return f"ggmate:ambient:{platform}:{channel_id}"
+
+    def _evict_ambient_if_expired(self, session: GroupSessionState) -> None:
+        if (
+            session.ambient
+            and session.last_ambient_at > 0
+            and (self._clock() - session.last_ambient_at) > self.ttl_seconds
+        ):
+            session.ambient.clear()
+            session.last_ambient_at = 0.0
+
+    def _schedule_redis_push(self, platform: str, channel_id: str, item: AmbientMessage) -> None:
+        if self._redis is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _push() -> None:
+            if self._redis is None:
+                return
+            try:
+                rkey = self._redis_ambient_key(platform, channel_id)
+                payload = json.dumps(
+                    {
+                        "speaker": item.speaker,
+                        "text": item.text,
+                        "timestamp": item.timestamp,
+                        "is_bot": item.is_bot,
+                    },
+                    ensure_ascii=False,
+                )
+                await self._redis.rpush(rkey, payload)
+                await self._redis.ltrim(rkey, -self.config.ambient_window_size, -1)
+                await self._redis.expire(rkey, self.ttl_seconds)
+            except Exception as exc:
+                logger.warning("Redis group ambient write failed (%s); disabling Redis.", exc)
+                self._redis = None
+
+        task = loop.create_task(_push())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def hydrate_ambient(self, platform: str, channel_id: str) -> None:
+        """Load persisted group ambient messages from Redis once after startup."""
+        if self._redis is None or self.config.ambient_window_size <= 0:
+            return
+        session = self._get_session(platform, channel_id)
+        if session.hydrated_from_redis:
+            return
+        session.hydrated_from_redis = True
+        try:
+            raw_items = await self._redis.lrange(
+                self._redis_ambient_key(platform, channel_id),
+                -self.config.ambient_window_size,
+                -1,
+            )
+            if not raw_items:
+                return
+            loaded: list[AmbientMessage] = []
+            for raw in raw_items:
+                data = json.loads(raw)
+                loaded.append(
+                    AmbientMessage(
+                        speaker=str(data.get("speaker") or "群友"),
+                        text=str(data.get("text") or ""),
+                        timestamp=float(data.get("timestamp") or self._clock()),
+                        is_bot=bool(data.get("is_bot", False)),
+                    )
+                )
+            # Prepend Redis history ahead of any items already recorded in memory since startup
+            merged = (loaded + list(session.ambient))[-self.config.ambient_window_size :]
+            session.ambient.clear()
+            session.ambient.extend(merged)
+            session.last_ambient_at = self._clock()
+        except Exception as exc:
+            logger.warning("Redis group ambient read failed (%s); falling back to memory.", exc)
+            self._redis = None
+
+    async def wait_background_tasks(self) -> None:
+        if not self._bg_tasks:
+            return
+        await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)
+
+    async def aclose(self) -> None:
+        if self._redis is not None and self._owns_redis:
+            with suppress(Exception):
+                await self._redis.aclose()
+            self._redis = None
+
+    def _schedule_bot_reply_summary(
+        self, platform: str, channel_id: str, original_text: str
+    ) -> None:
+        if (
+            self.summarizer is None
+            or self.assistant_summary_threshold_chars <= 0
+            or len(original_text) <= self.assistant_summary_threshold_chars
+        ):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _summarize() -> None:
+            assert self.summarizer is not None
+            try:
+                prompt = (
+                    "请将以下机器人在群里的长回复压缩为 120~200 字的精炼要点摘要，"
+                    "保留核心结论、关键数值与配队/装备建议：\n\n"
+                    f"{original_text}"
+                )
+                condensed = (await self.summarizer(prompt)).strip()
+                if not condensed:
+                    return
+                replacement = f"[长回复摘要] {condensed}"
+                session = self._sessions.get((platform, channel_id))
+                if session is None:
+                    return
+                replaced = False
+                items = list(session.ambient)
+                for idx in range(len(items) - 1, -1, -1):
+                    if items[idx].is_bot and items[idx].text == original_text:
+                        items[idx] = AmbientMessage(
+                            speaker=items[idx].speaker,
+                            text=replacement,
+                            timestamp=items[idx].timestamp,
+                            is_bot=True,
+                        )
+                        replaced = True
+                        break
+                if replaced:
+                    session.ambient.clear()
+                    session.ambient.extend(items)
+                    if self._redis is not None:
+                        try:
+                            rkey = self._redis_ambient_key(platform, channel_id)
+                            await self._redis.delete(rkey)
+                            for it in items:
+                                payload = json.dumps(
+                                    {
+                                        "speaker": it.speaker,
+                                        "text": it.text,
+                                        "timestamp": it.timestamp,
+                                        "is_bot": it.is_bot,
+                                    },
+                                    ensure_ascii=False,
+                                )
+                                await self._redis.rpush(rkey, payload)
+                            await self._redis.expire(rkey, self.ttl_seconds)
+                        except Exception as exc:
+                            logger.warning("Redis group ambient rewrite failed: %s", exc)
+            except Exception as exc:
+                logger.warning("Async group bot reply summary failed: %s", exc)
+
+        task = loop.create_task(_summarize())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
 
     def _get_session(self, platform: str, channel_id: str) -> GroupSessionState:
         key = (platform, channel_id)
@@ -211,19 +401,23 @@ class GroupChatManager:
             return
         if event.chat_type not in (ChatType.GROUP, ChatType.GUILD_CHANNEL):
             return
-        text = (event.clean_text or event.raw_text or "").strip()
+        raw_text = (event.clean_text or event.raw_text or "").strip()
+        text = format_media_index_text(raw_text, event.segments)
         if not text:
             return
         speaker = (event.user_name or event.user_id or "群友").strip()
         session = self._get_session(event.platform.value, event.channel_id)
-        session.ambient.append(
-            AmbientMessage(
-                speaker=speaker,
-                text=text,
-                timestamp=self._clock(),
-                is_bot=False,
-            )
+        self._evict_ambient_if_expired(session)
+        now = self._clock()
+        item = AmbientMessage(
+            speaker=speaker,
+            text=text,
+            timestamp=now,
+            is_bot=False,
         )
+        session.ambient.append(item)
+        session.last_ambient_at = now
+        self._schedule_redis_push(event.platform.value, event.channel_id, item)
 
     def record_bot_reply(self, platform: str, channel_id: str, text: str) -> None:
         if self.config.ambient_window_size <= 0:
@@ -232,14 +426,18 @@ class GroupChatManager:
         if not cleaned:
             return
         session = self._get_session(platform, channel_id)
-        session.ambient.append(
-            AmbientMessage(
-                speaker="GGMate(我)",
-                text=cleaned,
-                timestamp=self._clock(),
-                is_bot=True,
-            )
+        self._evict_ambient_if_expired(session)
+        now = self._clock()
+        item = AmbientMessage(
+            speaker="GGMate(我)",
+            text=cleaned,
+            timestamp=now,
+            is_bot=True,
         )
+        session.ambient.append(item)
+        session.last_ambient_at = now
+        self._schedule_redis_push(platform, channel_id, item)
+        self._schedule_bot_reply_summary(platform, channel_id, cleaned)
 
     def format_ambient_context(
         self,
@@ -251,7 +449,10 @@ class GroupChatManager:
         if self.config.ambient_window_size <= 0:
             return ""
         session = self._sessions.get((platform, channel_id))
-        if session is None or not session.ambient:
+        if session is None:
+            return ""
+        self._evict_ambient_if_expired(session)
+        if not session.ambient:
             return ""
         items = list(session.ambient)
         if exclude_latest and items and not items[-1].is_bot:

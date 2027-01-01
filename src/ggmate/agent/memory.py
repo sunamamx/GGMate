@@ -2,22 +2,130 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from collections import deque
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy import DateTime, Integer, String, Text, UniqueConstraint, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ggmate.config import MemoryConfig
+from ggmate.core.events import MediaSegment
 from ggmate.core.storage import AccountStore, Base, Database
 
 logger = logging.getLogger(__name__)
 
 SessionKey = tuple[str, str, str, str]  # (platform, chat_type, channel_id, user_id)
+SummaryCallback = Callable[[str], Awaitable[str]]
+
+
+def estimate_tokens(text: str) -> int:
+    """Fast heuristic token estimator (~1.5 tokens per CJK char, ~0.25 per ASCII char)."""
+    if not text:
+        return 0
+    cjk = 0
+    other = 0
+    for ch in text:
+        code = ord(ch)
+        if (
+            0x4E00 <= code <= 0x9FFF
+            or 0x3400 <= code <= 0x4DBF
+            or 0x3000 <= code <= 0x303F
+            or 0xFF00 <= code <= 0xFFEF
+        ):
+            cjk += 1
+        else:
+            other += 1
+    return max(1, int(cjk * 1.5 + other * 0.25))
+
+
+def estimate_messages_tokens(
+    messages: list[dict[str, Any]],
+    *,
+    extra_text: str = "",
+) -> int:
+    total = estimate_tokens(extra_text)
+    for msg in messages:
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            total += estimate_tokens(content) + 4
+        elif isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    total += estimate_tokens(str(block.get("text", "")))
+                else:
+                    total += 64
+            total += 4
+    return total
+
+
+def _short_media_ref(seg: MediaSegment, index: int) -> str:
+    if seg.url:
+        parsed = urlparse(seg.url)
+        name = Path(parsed.path).name
+        if name:
+            return name[:48]
+        return f"url#{index}"
+    return f"inline#{index}"
+
+
+def format_media_index_text(
+    text: str,
+    segments: list[MediaSegment] | None = None,
+) -> str:
+    """Replace raw images/files/audio with compact index tags for conversation history."""
+    cleaned = (text or "").strip()
+    if not segments:
+        return cleaned
+
+    tags: list[str] = []
+    img_idx = 0
+    file_idx = 0
+    audio_idx = 0
+    for seg in segments:
+        if seg.type == "image":
+            img_idx += 1
+            tags.append(f"[图片索引:{_short_media_ref(seg, img_idx)}]")
+        elif seg.type == "file":
+            file_idx += 1
+            tags.append(f"[文件索引:{_short_media_ref(seg, file_idx)}]")
+        elif seg.type == "audio":
+            audio_idx += 1
+            tags.append(f"[语音索引:{_short_media_ref(seg, audio_idx)}]")
+
+    if not tags:
+        return cleaned
+    tag_str = " ".join(tags)
+    if cleaned and cleaned != "[image]":
+        return f"{cleaned} {tag_str}"
+    return tag_str
+
+
+def _fallback_compress_lines(existing_summary: str, messages: list[dict[str, Any]]) -> str:
+    """Deterministic fallback summary when no LLM summarizer is configured."""
+    parts: list[str] = []
+    if existing_summary:
+        parts.append(existing_summary.strip())
+    for msg in messages:
+        role = "用户" if msg.get("role") == "user" else "助手"
+        content = str(msg.get("content") or "").replace("\n", " ").strip()
+        if len(content) > 80:
+            content = content[:80] + "…"
+        if content:
+            parts.append(f"{role}: {content}")
+    joined = "\n".join(parts)
+    if len(joined) > 2000:
+        joined = "…\n" + joined[-1998:]
+    return joined
 
 
 class UserProfile(Base):
@@ -53,18 +161,31 @@ class UserProfileData:
 
 
 class ShortTermMemory:
-    """Sliding conversation window per (platform, chat_type, channel_id, user_id).
+    """Sliding conversation window & rolling summary per (platform, chat_type, channel_id, user_id).
 
-    Defaults to in-memory storage; supports optional Redis URL with graceful fallback
-    if ``redis`` is not installed or unavailable.
+    Supports Redis with sliding TTL (default 12h) and graceful fallback to in-memory storage
+    with matching TTL expiration.
     """
 
-    def __init__(self, *, window_size: int = 12, redis_url: str = "") -> None:
+    def __init__(
+        self,
+        *,
+        window_size: int = 100,
+        redis_url: str = "",
+        ttl_seconds: int = 43200,
+        clock: Callable[[], float] = time.monotonic,
+        redis_client: Any = None,
+    ) -> None:
         self.window_size = max(2, int(window_size))
+        self.ttl_seconds = max(60, int(ttl_seconds))
+        self._clock = clock
         self._store: dict[SessionKey, deque[dict[str, Any]]] = {}
-        self._redis: Any = None
+        self._summaries: dict[SessionKey, str] = {}
+        self._last_access: dict[SessionKey, float] = {}
+        self._redis: Any = redis_client
+        self._owns_redis: bool = redis_client is None
 
-        if redis_url:
+        if self._redis is None and redis_url:
             try:
                 import redis.asyncio as aioredis  # type: ignore[import-not-found]
 
@@ -80,6 +201,20 @@ class ShortTermMemory:
     def _redis_key(key: SessionKey) -> str:
         return f"ggmate:stm:{key[0]}:{key[1]}:{key[2]}:{key[3]}"
 
+    @staticmethod
+    def _redis_summary_key(key: SessionKey) -> str:
+        return f"ggmate:sum:{key[0]}:{key[1]}:{key[2]}:{key[3]}"
+
+    def _evict_if_expired(self, key: SessionKey) -> None:
+        last = self._last_access.get(key)
+        if last is not None and (self._clock() - last) > self.ttl_seconds:
+            self._store.pop(key, None)
+            self._summaries.pop(key, None)
+            self._last_access.pop(key, None)
+
+    def _touch(self, key: SessionKey) -> None:
+        self._last_access[key] = self._clock()
+
     async def get_history(self, key: SessionKey) -> list[dict[str, Any]]:
         if self._redis is not None:
             try:
@@ -89,8 +224,41 @@ class ShortTermMemory:
                 logger.warning("Redis read failed (%s); falling back to in-memory store.", exc)
                 self._redis = None
 
+        self._evict_if_expired(key)
         buf = self._store.get(key)
         return list(buf) if buf else []
+
+    async def get_summary(self, key: SessionKey) -> str:
+        if self._redis is not None:
+            try:
+                val = await self._redis.get(self._redis_summary_key(key))
+                return str(val) if val else ""
+            except Exception as exc:
+                logger.warning("Redis summary read failed (%s); falling back to in-memory store.", exc)
+                self._redis = None
+
+        self._evict_if_expired(key)
+        return self._summaries.get(key, "")
+
+    async def set_summary(self, key: SessionKey, summary: str) -> None:
+        cleaned = (summary or "").strip()
+        if self._redis is not None:
+            try:
+                skey = self._redis_summary_key(key)
+                if cleaned:
+                    await self._redis.set(skey, cleaned, ex=self.ttl_seconds)
+                else:
+                    await self._redis.delete(skey)
+                return
+            except Exception as exc:
+                logger.warning("Redis summary write failed (%s); falling back to in-memory store.", exc)
+                self._redis = None
+
+        if cleaned:
+            self._summaries[key] = cleaned
+            self._touch(key)
+        else:
+            self._summaries.pop(key, None)
 
     async def append(self, key: SessionKey, role: str, content: str) -> None:
         entry = {"role": role, "content": content}
@@ -99,16 +267,40 @@ class ShortTermMemory:
                 rkey = self._redis_key(key)
                 await self._redis.rpush(rkey, json.dumps(entry, ensure_ascii=False))
                 await self._redis.ltrim(rkey, -self.window_size, -1)
+                await self._redis.expire(rkey, self.ttl_seconds)
+                skey = self._redis_summary_key(key)
+                if await self._redis.exists(skey):
+                    await self._redis.expire(skey, self.ttl_seconds)
                 return
             except Exception as exc:
                 logger.warning("Redis write failed (%s); falling back to in-memory store.", exc)
                 self._redis = None
 
+        self._evict_if_expired(key)
         buf = self._store.get(key)
         if buf is None:
             buf = deque(maxlen=self.window_size)
             self._store[key] = buf
         buf.append(entry)
+        self._touch(key)
+
+    async def replace_history(self, key: SessionKey, entries: list[dict[str, Any]]) -> None:
+        trimmed = entries[-self.window_size :]
+        if self._redis is not None:
+            try:
+                rkey = self._redis_key(key)
+                await self._redis.delete(rkey)
+                if trimmed:
+                    for item in trimmed:
+                        await self._redis.rpush(rkey, json.dumps(item, ensure_ascii=False))
+                    await self._redis.expire(rkey, self.ttl_seconds)
+                return
+            except Exception as exc:
+                logger.warning("Redis replace failed (%s); falling back to in-memory store.", exc)
+                self._redis = None
+
+        self._store[key] = deque(trimmed, maxlen=self.window_size)
+        self._touch(key)
 
     async def append_turn(self, key: SessionKey, user_text: str, assistant_text: str) -> None:
         if user_text:
@@ -120,10 +312,19 @@ class ShortTermMemory:
         if self._redis is not None:
             try:
                 await self._redis.delete(self._redis_key(key))
+                await self._redis.delete(self._redis_summary_key(key))
             except Exception as exc:
                 logger.warning("Redis clear failed (%s); clearing local store.", exc)
                 self._redis = None
         self._store.pop(key, None)
+        self._summaries.pop(key, None)
+        self._last_access.pop(key, None)
+
+    async def aclose(self) -> None:
+        if self._redis is not None and self._owns_redis:
+            with suppress(Exception):
+                await self._redis.aclose()
+            self._redis = None
 
 
 class LongTermMemory:
@@ -247,16 +448,26 @@ class LongTermMemory:
 
 
 class MemoryManager:
-    """Combines short-term sliding history and long-term user profile / bound UID context."""
+    """Combines short-term sliding history, rolling summary compression, and long-term profile."""
 
     def __init__(
         self,
         *,
         short_term: ShortTermMemory,
         long_term: LongTermMemory,
+        summarizer: SummaryCallback | None = None,
+        compress_threshold_tokens: int = 150000,
+        keep_recent_messages: int = 10,
+        assistant_summary_threshold_chars: int = 600,
     ) -> None:
         self.short_term = short_term
         self.long_term = long_term
+        self.summarizer = summarizer
+        self.compress_threshold_tokens = max(1000, int(compress_threshold_tokens))
+        self.keep_recent_messages = max(2, int(keep_recent_messages))
+        self.assistant_summary_threshold_chars = max(0, int(assistant_summary_threshold_chars))
+        self._locks: dict[SessionKey, asyncio.Lock] = {}
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     @classmethod
     def from_config(
@@ -264,14 +475,37 @@ class MemoryManager:
         config: MemoryConfig,
         db: Database,
         account_store: AccountStore | None = None,
+        summarizer: SummaryCallback | None = None,
     ) -> MemoryManager:
         return cls(
             short_term=ShortTermMemory(
                 window_size=config.short_term_window,
                 redis_url=config.redis_url,
+                ttl_seconds=config.ttl_seconds,
             ),
             long_term=LongTermMemory(db=db, account_store=account_store),
+            summarizer=summarizer,
+            compress_threshold_tokens=config.compress_threshold_tokens,
+            keep_recent_messages=config.keep_recent_messages,
+            assistant_summary_threshold_chars=config.assistant_summary_threshold_chars,
         )
+
+    def _get_lock(self, key: SessionKey) -> asyncio.Lock:
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        return lock
+
+    def _spawn_background(self, coro: Awaitable[Any]) -> None:
+        task = asyncio.create_task(coro)  # type: ignore[arg-type]
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def wait_background_tasks(self) -> None:
+        if not self._bg_tasks:
+            return
+        await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)
 
     @staticmethod
     def make_session_key(
@@ -312,6 +546,7 @@ class MemoryManager:
         chat_type: str,
         channel_id: str,
         user_id: str,
+        include_short_term: bool = True,
     ) -> tuple[list[dict[str, Any]], str]:
         key = self.make_session_key(
             platform=platform,
@@ -319,9 +554,86 @@ class MemoryManager:
             channel_id=channel_id,
             user_id=user_id,
         )
-        history = await self.short_term.get_history(key)
-        memory_prompt = await self.format_memory_context(platform=platform, user_id=user_id)
-        return history, memory_prompt
+        history = await self.short_term.get_history(key) if include_short_term else []
+        summary = await self.short_term.get_summary(key) if include_short_term else ""
+        profile_prompt = await self.format_memory_context(platform=platform, user_id=user_id)
+
+        parts: list[str] = []
+        if profile_prompt:
+            parts.append(profile_prompt)
+        if summary:
+            parts.append(f"[Earlier Conversation Summary]\n{summary}")
+        return history, "\n\n".join(parts)
+
+    async def _summarize_long_assistant_reply(self, key: SessionKey, original_text: str) -> None:
+        if self.summarizer is None:
+            return
+        try:
+            prompt = (
+                "请将以下机器人长回复压缩为 120~200 字的精炼要点摘要，保留核心结论、关键数值、配队/装备建议，"
+                "省略客套话与展开细节：\n\n"
+                f"{original_text}"
+            )
+            condensed = (await self.summarizer(prompt)).strip()
+            if not condensed:
+                return
+            replacement = f"[长回复摘要] {condensed}"
+            async with self._get_lock(key):
+                history = await self.short_term.get_history(key)
+                replaced = False
+                for idx in range(len(history) - 1, -1, -1):
+                    if history[idx].get("role") == "assistant" and history[idx].get("content") == original_text:
+                        history[idx] = {"role": "assistant", "content": replacement}
+                        replaced = True
+                        break
+                if replaced:
+                    await self.short_term.replace_history(key, history)
+        except Exception as exc:
+            logger.warning("Async assistant reply summary failed: %s", exc)
+
+    async def _compress_if_needed(self, key: SessionKey, *, extra_tokens: int = 0) -> None:
+        async with self._get_lock(key):
+            history = await self.short_term.get_history(key)
+            if len(history) <= self.keep_recent_messages:
+                return
+            existing_summary = await self.short_term.get_summary(key)
+            total_tokens = estimate_messages_tokens(history, extra_text=existing_summary) + extra_tokens
+            if total_tokens <= self.compress_threshold_tokens:
+                return
+            to_compress = history[: -self.keep_recent_messages]
+            snapshot_len = len(history)
+
+        # Run summarization outside the lock so new incoming messages aren't blocked.
+        new_summary = ""
+        if self.summarizer is not None:
+            try:
+                transcript = "\n".join(
+                    f"{'用户' if m.get('role') == 'user' else '助手'}: {m.get('content', '')}"
+                    for m in to_compress
+                )
+                prompt = (
+                    "请将以下较早的对话记录与已有摘要合并，生成一份简洁连贯的中文上下文摘要（300字以内），"
+                    "保留用户前提、关键结论、提到的角色/任务和媒体索引（[图片索引]/[文件索引]），去除寒暄：\n\n"
+                    f"【已有摘要】\n{existing_summary or '（无）'}\n\n"
+                    f"【新增待压缩对话】\n{transcript}"
+                )
+                new_summary = (await self.summarizer(prompt)).strip()
+            except Exception as exc:
+                logger.warning("Rolling context compression LLM failed (%s); using fallback.", exc)
+
+        if not new_summary:
+            new_summary = _fallback_compress_lines(existing_summary, to_compress)
+
+        async with self._get_lock(key):
+            latest_history = await self.short_term.get_history(key)
+            drop_count = len(to_compress)
+            # Keep the last keep_recent_messages from snapshot PLUS any newer messages arrived during compression
+            if len(latest_history) >= snapshot_len:
+                kept = latest_history[drop_count:]
+            else:
+                kept = latest_history[-self.keep_recent_messages :]
+            await self.short_term.set_summary(key, new_summary)
+            await self.short_term.replace_history(key, kept)
 
     async def save_turn(
         self,
@@ -332,6 +644,8 @@ class MemoryManager:
         user_id: str,
         user_text: str,
         assistant_text: str,
+        user_segments: list[MediaSegment] | None = None,
+        extra_tokens: int = 0,
     ) -> None:
         key = self.make_session_key(
             platform=platform,
@@ -339,4 +653,19 @@ class MemoryManager:
             channel_id=channel_id,
             user_id=user_id,
         )
-        await self.short_term.append_turn(key, user_text, assistant_text)
+        indexed_user_text = format_media_index_text(user_text, user_segments)
+        async with self._get_lock(key):
+            await self.short_term.append_turn(key, indexed_user_text, assistant_text)
+
+        should_summarize_reply = (
+            self.assistant_summary_threshold_chars > 0
+            and len(assistant_text) > self.assistant_summary_threshold_chars
+            and self.summarizer is not None
+        )
+
+        async def _post_process() -> None:
+            if should_summarize_reply:
+                await self._summarize_long_assistant_reply(key, assistant_text)
+            await self._compress_if_needed(key, extra_tokens=extra_tokens)
+
+        self._spawn_background(_post_process())

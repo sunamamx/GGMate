@@ -68,6 +68,9 @@ class OneBotAdapterConfig(BaseModel):
     webhook_path: str = "/webhook/onebot"
     api_base_url: str = "http://127.0.0.1:5700"
     access_token: str = ""
+    forward_threshold_chars: int = Field(default=320, ge=0)
+    forward_sender_name: str = "GGMate"
+    forward_sender_uin: str = "10000"
 
 
 class QQOfficialAdapterConfig(BaseModel):
@@ -107,8 +110,12 @@ class LLMConfig(BaseModel):
 
 
 class MemoryConfig(BaseModel):
-    short_term_window: int = 12
+    short_term_window: int = 100
     redis_url: str = ""
+    ttl_seconds: int = Field(default=43200, ge=60)
+    compress_threshold_tokens: int = Field(default=150000, ge=1000)
+    keep_recent_messages: int = Field(default=10, ge=2)
+    assistant_summary_threshold_chars: int = Field(default=600, ge=0)
 
 
 class RAGConfig(BaseModel):

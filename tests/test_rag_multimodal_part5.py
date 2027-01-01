@@ -528,3 +528,23 @@ async def test_milvus_vector_store_crud_and_search() -> None:
 
     assert await kb.delete_document("doc_furina") is True
     assert await kb.list_documents() == []
+
+
+def test_knowledge_base_from_config_independent_embedding_endpoint() -> None:
+    from ggmate.agent.rag import OpenAICompatibleEmbedder
+
+    kb = KnowledgeBase.from_config(
+        RAGConfig(
+            backend="memory",
+            embedding_base_url="http://127.0.0.1:8083/v1",
+            embedding_model="bge-m3",
+            embedding_dimension=1024,
+        ),
+        api_key="llm-secret-should-not-leak",
+        base_url="https://api.minimaxi.com/v1",
+    )
+    assert isinstance(kb.embedder, OpenAICompatibleEmbedder)
+    assert kb.embedder.model == "bge-m3"
+    assert kb.embedder.dimension == 1024
+    assert str(kb.embedder._client.base_url).rstrip("/") == "http://127.0.0.1:8083/v1"
+    assert kb.embedder._client.api_key == "not-set"

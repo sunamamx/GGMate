@@ -67,7 +67,9 @@ rag:
   milvus_uri: "http://127.0.0.1:19530"
   milvus_db_name: "default"
   milvus_collection: "ggmate_wiki"
+  embedding_base_url: ""          # optional: independent OpenAI-compatible embedding endpoint (e.g. local llama.cpp/TEI)
   embedding_model: "text-embedding-3-small"
+  embedding_dimension: 0          # optional: 0 = auto (1536 default), or set explicitly (e.g. 1024 for bge-m3)
   chunk_size: 500
   chunk_overlap: 50
   top_k: 4

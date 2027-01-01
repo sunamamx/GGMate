@@ -105,7 +105,10 @@ class RAGConfig(BaseModel):
     milvus_token: str = ""
     milvus_db_name: str = "default"
     milvus_collection: str = "ggmate_wiki"
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"
+    embedding_dimension: int = 0
     chunk_size: int = 500
     chunk_overlap: int = 50
     top_k: int = 4
@@ -230,5 +233,13 @@ def load_settings(
         settings.rag.milvus_db_name = milvus_db
     if milvus_col := os.environ.get("MILVUS_COLLECTION"):
         settings.rag.milvus_collection = milvus_col
+    if emb_base := os.environ.get("RAG_EMBEDDING_BASE_URL"):
+        settings.rag.embedding_base_url = emb_base
+    if emb_key := os.environ.get("RAG_EMBEDDING_API_KEY"):
+        settings.rag.embedding_api_key = emb_key
+    if emb_model := os.environ.get("RAG_EMBEDDING_MODEL"):
+        settings.rag.embedding_model = emb_model
+    if emb_dim := os.environ.get("RAG_EMBEDDING_DIMENSION"):
+        settings.rag.embedding_dimension = int(emb_dim)
 
     return settings

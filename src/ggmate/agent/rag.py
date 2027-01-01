@@ -900,12 +900,21 @@ class KnowledgeBase:
         base_url: str = "https://api.openai.com/v1",
         database_url: str = "",
     ) -> KnowledgeBase:
+        resolved_emb_base = config.embedding_base_url or base_url
+        resolved_emb_key = (
+            config.embedding_api_key
+            if config.embedding_api_key
+            else ("" if config.embedding_base_url else api_key)
+        )
+        resolved_dim = config.embedding_dimension or 1536
+
         embedder: BaseEmbedder
-        if api_key:
+        if resolved_emb_key or config.embedding_base_url:
             embedder = OpenAICompatibleEmbedder(
-                api_key=api_key,
-                base_url=base_url,
+                api_key=resolved_emb_key,
+                base_url=resolved_emb_base,
                 model=config.embedding_model,
+                dimension=resolved_dim,
             )
         else:
             embedder = HashEmbedder()

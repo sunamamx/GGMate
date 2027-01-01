@@ -523,3 +523,39 @@ async def test_dynamic_tool_discovery_and_multimodal_preprocessor(
     out = await agent.handle(_make_event("find furina build"), _make_ctx())
     assert out is not None
     assert "Golden Troupe 4pc" in out.text
+
+
+@pytest.mark.asyncio
+async def test_openai_client_uses_max_completion_tokens_and_top_p() -> None:
+    from types import SimpleNamespace
+
+    from ggmate.agent.llm import OpenAICompatibleLLMClient
+    from ggmate.config import LLMConfig
+
+    captured: dict[str, Any] = {}
+
+    class _FakeCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            captured.update(kwargs)
+            msg = SimpleNamespace(content="ok", tool_calls=[])
+            return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions()))
+    llm = OpenAICompatibleLLMClient(
+        LLMConfig(
+            model="MiniMax-M3.1-Flash",
+            temperature=1.0,
+            top_p=0.95,
+            max_completion_tokens=16384,
+            reasoning_effort="medium",
+        ),
+        client=fake_client,  # type: ignore[arg-type]
+    )
+
+    resp = await llm.chat([{"role": "user", "content": "hi"}])
+    assert resp.content == "ok"
+    assert captured["temperature"] == 1.0
+    assert captured["top_p"] == 0.95
+    assert captured["max_completion_tokens"] == 16384
+    assert "max_tokens" not in captured
+    assert captured["reasoning_effort"] == "medium"

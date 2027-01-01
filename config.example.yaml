@@ -49,6 +49,9 @@ llm:
   base_url: "https://api.openai.com/v1"
   model: "gpt-4o-mini"
   temperature: 0.3
+  # top_p: 0.95
+  # max_completion_tokens: 16384  # preferred over max_tokens for newer OpenAI-compatible APIs
+  # reasoning_effort: "medium"    # optional: low / medium / high / xhigh / max
   max_tokens: 1024
   timeout_seconds: 30
   max_steps: 6

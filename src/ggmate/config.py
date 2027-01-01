@@ -84,7 +84,10 @@ class LLMConfig(BaseModel):
     base_url: str = "https://api.openai.com/v1"
     model: str = "gpt-4o-mini"
     temperature: float = 0.3
+    top_p: float | None = None
     max_tokens: int = 1024
+    max_completion_tokens: int | None = None
+    reasoning_effort: str = ""
     timeout_seconds: int = 30
     max_steps: int = 6
 

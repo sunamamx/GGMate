@@ -75,14 +75,26 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
         base_url: str | None = None,
         model: str | None = None,
         temperature: float | None = None,
+        top_p: float | None = None,
         max_tokens: int | None = None,
+        max_completion_tokens: int | None = None,
+        reasoning_effort: str | None = None,
         timeout_seconds: int | None = None,
         client: AsyncOpenAI | None = None,
     ) -> None:
         cfg = config or LLMConfig()
         self.model = model or cfg.model
         self.temperature = cfg.temperature if temperature is None else temperature
+        self.top_p = cfg.top_p if top_p is None else top_p
         self.max_tokens = cfg.max_tokens if max_tokens is None else max_tokens
+        self.max_completion_tokens = (
+            cfg.max_completion_tokens
+            if max_completion_tokens is None
+            else max_completion_tokens
+        )
+        self.reasoning_effort = (
+            cfg.reasoning_effort if reasoning_effort is None else reasoning_effort
+        )
         self.timeout_seconds = cfg.timeout_seconds if timeout_seconds is None else timeout_seconds
 
         resolved_key = api_key if api_key is not None else cfg.api_key
@@ -111,8 +123,17 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature if temperature is None else temperature,
-            "max_tokens": self.max_tokens if max_tokens is None else max_tokens,
         }
+        if self.top_p is not None:
+            kwargs["top_p"] = self.top_p
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        elif self.max_completion_tokens is not None:
+            kwargs["max_completion_tokens"] = self.max_completion_tokens
+        else:
+            kwargs["max_tokens"] = self.max_tokens
+        if self.reasoning_effort:
+            kwargs["reasoning_effort"] = self.reasoning_effort
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"

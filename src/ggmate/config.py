@@ -220,9 +220,11 @@ def load_settings(
         settings.push_api.token = push_token
     if ob_token := os.environ.get("ONEBOT_ACCESS_TOKEN"):
         settings.adapters.onebot_v11.access_token = ob_token
-    if qq_app_id := os.environ.get("QQ_APP_ID"):
+    if qq_app_id := os.environ.get("QQ_APP_ID") or os.environ.get("QQ_OFFICIAL_APP_ID"):
         settings.adapters.qq_official.app_id = qq_app_id
-    if qq_secret := os.environ.get("QQ_CLIENT_SECRET"):
+    if qq_secret := os.environ.get("QQ_CLIENT_SECRET") or os.environ.get(
+        "QQ_OFFICIAL_CLIENT_SECRET"
+    ):
         settings.adapters.qq_official.client_secret = qq_secret
     if wc_token := os.environ.get("WECHAT_API_TOKEN"):
         settings.adapters.wechat_keaimao.api_token = wc_token

@@ -26,13 +26,19 @@
 
 ## 2. 验收结果快照
 
-- **单元测试与集成测试**：`.venv\Scripts\python.exe -m pytest -v` → **40 passed, 0 failed, 0 warnings**（100% 离线）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **43 passed, 0 failed**（含独立 Embedding 端点与 Milvus BM25 混合检索用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
+- **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
+  - `ggmate.service` 已通过 systemd 常驻运行，接入 **MiniMax-M3.1-Flash**（官方推荐参数，128K 上下文）、**PostgreSQL**（`ggmate` 业务库）与 **Milvus v2.6.7**。
+  - 通过局域网 `POST /api/v1/mock/message` 实测通过：`/ping`、`/status`、`/help`、多轮对话与记忆、`calculate_dps`、`set_reminder`（APScheduler）、`query_player_panel`（Enka.Network 实测 200 OK）。
+  - RAG 升级并实测通过：支持独立 Embedding 端点（commit `18cb8a7`）对接本机 `llama-emb-igpu`（`bge-m3-Q8_0.gguf`，1024 维，免费用）；新增 Milvus 原生 BM25 中文分词 + 稠密向量 RRF 混合检索与 `Strong` 一致性（commit `08df414`），`/kb add`、`/kb list`、`/kb search`（游戏黑话/数值词 Top-1 命中）、Agent `kb_search` 与 `/kb delete` 全部实测通过。
 
 ---
 
-## 3. 质量审查发现与修复
+## 3. 质量审查与近期迭代
+
+### 3.1 收尾质量审查修复
 
 在收尾客观审查中，共发现并修复了 4 处真实集成问题与 1 处测试盲区：
 
@@ -42,12 +48,27 @@
 4. **停机时清理 HTTP 客户端（`src/ggmate/agent/llm.py`、`src/ggmate/main.py`）**：为 `OpenAICompatibleLLMClient` 新增 `aclose()`，并在 FastAPI `lifespan` 关闭阶段统一清理 `multimodal.aclose()` 与 `llm_client.aclose()`。
 5. **全量应用集成测试覆盖（`tests/test_app_integration.py`）**：新增 2 条端到端 `create_app()` 测试，覆盖所有适配器、RAG、定时调度器、本地 LLM 激活、主动推送 API 与 QQ WS 网关启动。
 
+### 3.2 生产部署、RAG 增强与 QQ 接入
+
+- **`18cb8a7`**（已合入 `origin/main`）：`RAGConfig` 支持独立 `embedding_base_url` / `embedding_api_key` / `embedding_dimension`，避免本机无鉴权 Embedding 服务误用 LLM Key。
+- **`08df414`**（已合入 `origin/main`）：`MilvusVectorStore` 接入 Milvus 2.5+ 原生中文 BM25 稀疏向量 + 稠密向量 `RRFRanker(k=60)` 混合检索，补齐 `consistency_level="Strong"`。
+- **待提交改动（已同步 `zzh` 实测通过）**：
+  - `src/ggmate/adapters/qq_official.py` 补齐 WebSocket 网关指数退避断线重连、`READY` 日志与 `op=7/9` 处理；`src/ggmate/config.py` 同时兼容 `QQ_APP_ID` / `QQ_OFFICIAL_APP_ID` 与 `QQ_CLIENT_SECRET` / `QQ_OFFICIAL_CLIENT_SECRET`。
+  - **CI/CD 建设**：新增 `.github/workflows/cd.yml`（`push main` CI 通过后自动触发 + 手动 `workflow_dispatch` 按钮，仅限 `main` 禁 PR 保障公开仓库安全）、`deploy/update_zzh.sh`（拉取代码 + 依赖检查 + 重启 + `/health` 验活 + 失败自动回滚）与 `deploy/deploy.ps1`（Windows 本地一键发布备用脚本）。
+
 ---
 
-## 4. 尚未实测项与后续建议
+## 4. 平台接入进度与下一步
 
-- **当前仅完成离线验证**：可选扩展依赖（`[hoyo]`、`[pg]`、`[rag]`、`[voice]`）以及真实外部服务（OpenAI/Ollama、Enka.Network、Mihomo、米游社签到、OneBot/QQ/微信、PostgreSQL+pgvector、Redis、ChromaDB）目前均通过 Mock/Fixture 验证，尚未执行线上真实联调。
-- **后续建议**：
-  1. 复制 `config.example.yaml` → `config.yaml` 与 `.env.example` → `.env`，填入真实凭证，通过 `ggmate` + `ggmate-mock` 进行真实环境冒烟测试。
-  2. 按需安装可选扩展依赖（如 `pip install -e ".[hoyo,rag]"`），以启用真实米哈游查询与 ChromaDB 持久化。
-  3. 确认代码无误后，手动执行 `git add .`、`git commit` 与 `git push -u origin main` 推送至 GitHub 仓库。
+### 4.1 两条腿并行接入 QQ
+
+| 方案 | 当前状态 | 进展 / 待办 |
+| :--- | :--- | :--- |
+| **路线 B：QQ 官方机器人（`q.qq.com` / 纳西妲）** | **已上线实测通过** | 已以 `mode: ws` 直连腾讯 WebSocket 网关（无需公网 Webhook / IP 白名单），实测 `/ping` 与 MiniMax-M3.1-Flash 真实对话均秒回 `200 OK`，并已将管理员 QQ OpenID 加入 `guard.owner_ids` |
+| **路线 A：QQ 非官方（OneBot v11 + LLBot 8.3.2）** | **已上线实测通过** | LuckyLillia 审核通过并写入 `AUTH_TOKEN`，`ggmate-llbot` 扫码登录成功，反向 WebSocket（`ws://192.168.31.174:8020/ws/onebot`）实测 `/ping` → 引用回复 `pong` 通过，与官方机器人双通道并行在线 |
+
+### 4.2 后续待办
+
+1. **手动提交本地改动**：将本次 `PROGRESS.md`、`src/ggmate/config.py`、`src/ggmate/adapters/qq_official.py` 手动 `git commit` & `git push` 至 `origin/main`。
+2. **补齐非官方 QQ 管理员**：如需在非官方小号侧用 `/kb` 管理知识库，把主 QQ 号加入 `zzh:/opt/ggmate/config.yaml` 的 `guard.owner_ids` 即可。
+3. **可选增强**：往 Milvus `/kb` 批量导入真实原神/星铁攻略文档；接入本机 `dg-asr`（`:8090`）/ `dg-tts`（`:8091`）支持语音消息。

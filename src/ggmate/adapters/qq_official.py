@@ -308,44 +308,90 @@ class QQOfficialAdapter(BaseAdapter):
     async def _ws_gateway_loop(self, bus: EventBus, *, intents: int) -> None:
         import websockets
 
-        gateway_url = await self.fetch_gateway_url()
-        token = await self.get_access_token()
-        async with websockets.connect(gateway_url) as ws:
-            hello = json.loads(await ws.recv())
-            interval_ms = int((hello.get("d") or {}).get("heartbeat_interval", 45000))
-            await ws.send(
-                json.dumps(
-                    {
-                        "op": 2,
-                        "d": {
-                            "token": f"QQBot {token}",
-                            "intents": intents,
-                            "shard": [0, 1],
-                        },
-                    }
-                )
-            )
-            last_seq: int | None = None
+        backoff = 2.0
+        force_refresh = False
 
-            async def _heartbeat() -> None:
-                while not self._ws_stop_event.is_set():
-                    await asyncio.sleep(interval_ms / 1000.0)
-                    await ws.send(json.dumps({"op": 1, "d": last_seq}))
-
-            hb_task = asyncio.create_task(_heartbeat())
+        while not self._ws_stop_event.is_set():
+            hb_task: asyncio.Task[None] | None = None
             try:
-                while not self._ws_stop_event.is_set():
-                    raw = await ws.recv()
-                    data = json.loads(raw)
-                    if data.get("s") is not None:
-                        last_seq = int(data["s"])
-                    event = self.parse_event(data)
-                    if event is not None:
-                        await bus.publish(event)
+                gateway_url = await self.fetch_gateway_url()
+                token = await self.get_access_token(force_refresh=force_refresh)
+                force_refresh = False
+                logger.info("Connecting QQ Official WS gateway: %s", gateway_url)
+
+                async with websockets.connect(gateway_url) as ws:
+                    hello = json.loads(await ws.recv())
+                    interval_ms = int((hello.get("d") or {}).get("heartbeat_interval", 45000))
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "op": 2,
+                                "d": {
+                                    "token": f"QQBot {token}",
+                                    "intents": intents,
+                                    "shard": [0, 1],
+                                },
+                            }
+                        )
+                    )
+                    seq_state: list[int | None] = [None]
+
+                    async def _heartbeat(
+                        conn: Any = ws,
+                        sleep_sec: float = interval_ms / 1000.0,
+                        state: list[int | None] = seq_state,
+                    ) -> None:
+                        while not self._ws_stop_event.is_set():
+                            await asyncio.sleep(sleep_sec)
+                            await conn.send(json.dumps({"op": 1, "d": state[0]}))
+
+                    hb_task = asyncio.create_task(_heartbeat())
+                    while not self._ws_stop_event.is_set():
+                        raw = await ws.recv()
+                        data = json.loads(raw)
+                        if data.get("s") is not None:
+                            seq_state[0] = int(data["s"])
+                        op = data.get("op")
+                        if op == 0 and data.get("t") == "READY":
+                            backoff = 2.0
+                            ready_d = data.get("d") or {}
+                            logger.info(
+                                "QQ Official WS gateway READY (session_id=%s, user=%s)",
+                                ready_d.get("session_id", ""),
+                                (ready_d.get("user") or {}).get("username", ""),
+                            )
+                            continue
+                        if op == 7:
+                            logger.info("QQ Official WS gateway requested reconnect (op=7)")
+                            break
+                        if op == 9:
+                            logger.warning(
+                                "QQ Official WS invalid session (op=9); refreshing token"
+                            )
+                            force_refresh = True
+                            break
+                        event = self.parse_event(data)
+                        if event is not None:
+                            await bus.publish(event)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "QQ Official WS gateway error; reconnecting in %.0fs", backoff
+                )
+                force_refresh = True
             finally:
-                hb_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await hb_task
+                if hb_task is not None:
+                    hb_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await hb_task
+
+            if self._ws_stop_event.is_set():
+                break
+            try:
+                await asyncio.wait_for(self._ws_stop_event.wait(), timeout=backoff)
+            except TimeoutError:
+                backoff = min(backoff * 2.0, 60.0)
 
     def build_router(self, bus: EventBus) -> APIRouter:
         """Create FastAPI router exposing QQ Official HTTP Webhook callback."""

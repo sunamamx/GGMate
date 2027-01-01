@@ -26,7 +26,7 @@ from ggmate.core.bus import EventBus
 from ggmate.core.guard import Guard
 from ggmate.core.plugin_sdk import PluginRegistry
 from ggmate.core.router import HybridRouter
-from ggmate.core.storage import AccountStore, Database
+from ggmate.core.storage import AccountStore, Database, KBDocumentStore
 from ggmate.plugins.hoyo_checkin.plugin import HoyoCheckinPlugin
 from ggmate.scheduler.engine import ReminderRecord, SchedulerEngine, SchedulerPlugin  # noqa: F401
 
@@ -55,12 +55,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Optional RAG knowledge base plugin
     knowledge_base: KnowledgeBase | None = None
     if cfg.rag.enabled:
+        kb_doc_store = KBDocumentStore(db)
         knowledge_base = KnowledgeBase.from_config(
             cfg.rag,
             api_key=cfg.llm.api_key,
             base_url=cfg.llm.base_url,
             database_url=cfg.storage.database_url,
+            doc_store=kb_doc_store,
         )
+        registry.services["kb_doc_store"] = kb_doc_store
         registry.services["knowledge_base"] = knowledge_base
         registry.register(WikiRAGPlugin(registry=registry, kb=knowledge_base))
 

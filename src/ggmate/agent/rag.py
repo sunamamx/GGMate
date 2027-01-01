@@ -20,10 +20,106 @@ from pydantic import BaseModel, Field
 from ggmate.config import RAGConfig
 from ggmate.core.events import MessageEvent, ToolContext
 from ggmate.core.plugin_sdk import BasePlugin, PluginRegistry, command, tool
+from ggmate.core.storage import KBDocumentStore
 
 logger = logging.getLogger(__name__)
 
 _WORD_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]+", re.IGNORECASE)
+_FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
+_MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+
+
+def parse_markdown_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    """Extract simple `key: value` YAML frontmatter from Markdown and return `(meta, body)`."""
+    match = _FRONTMATTER_RE.match(text)
+    if not match:
+        return {}, text
+    raw_yaml = match.group(1)
+    meta: dict[str, str] = {}
+    for line in raw_yaml.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or ":" not in stripped:
+            continue
+        key, _, val = stripped.partition(":")
+        k = key.strip()
+        v = val.strip().strip("\"'")
+        if k and v:
+            meta[k] = v
+    body = text[match.end() :].lstrip("\r\n")
+    return meta, body
+
+
+def chunk_markdown(
+    text: str,
+    *,
+    chunk_size: int = 500,
+    chunk_overlap: int = 50,
+) -> list[tuple[str, str]]:
+    """Heading-aware Markdown chunker returning `(section_path, chunk_text)` pairs.
+
+    - Short documents (`<= chunk_size`) stay as a single unsplit chunk (ideal for encyclopedia cards).
+    - Longer guides split by `##` / `###` headings first, keeping heading context in each chunk,
+      and only subdivide oversized sections with `chunk_text`.
+    """
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= chunk_size:
+        return [("", cleaned)]
+
+    sections: list[tuple[str, str]] = []
+    cur_h2 = ""
+    cur_h3 = ""
+    buf: list[str] = []
+
+    def _current_section() -> str:
+        if cur_h2 and cur_h3:
+            return f"{cur_h2} > {cur_h3}"
+        return cur_h3 or cur_h2
+
+    def _flush() -> None:
+        content = "\n".join(buf).strip()
+        if content:
+            sections.append((_current_section(), content))
+        buf.clear()
+
+    has_subheadings = False
+    for line in cleaned.splitlines():
+        m = _MD_HEADING_RE.match(line.strip())
+        if m:
+            level = len(m.group(1))
+            heading = m.group(2).strip()
+            if level == 1:
+                # H1 is already captured as document title; skip repeating it as a standalone section.
+                continue
+            if level == 2:
+                has_subheadings = True
+                _flush()
+                cur_h2 = heading
+                cur_h3 = ""
+                continue
+            if level == 3:
+                has_subheadings = True
+                _flush()
+                cur_h3 = heading
+                continue
+        buf.append(line)
+    _flush()
+
+    if not has_subheadings:
+        return [("", piece) for piece in chunk_text(cleaned, chunk_size, chunk_overlap)]
+
+    results: list[tuple[str, str]] = []
+    for section, body in sections:
+        prefix = f"【{section}】\n" if section else ""
+        max_body = max(120, chunk_size - len(prefix))
+        effective_overlap = min(chunk_overlap, max(0, max_body // 4))
+        if len(body) <= max_body:
+            results.append((section, f"{prefix}{body}"))
+        else:
+            for piece in chunk_text(body, chunk_size=max_body, chunk_overlap=effective_overlap):
+                results.append((section, f"{prefix}{piece}"))
+    return results
 
 
 def chunk_text(
@@ -115,7 +211,8 @@ def load_document(path: str | Path) -> tuple[str, str]:
     text = load_document_text(file_path)
     title = file_path.stem
     if file_path.suffix.lower() in {".md", ".markdown"}:
-        for line in text.splitlines():
+        _, body = parse_markdown_frontmatter(text)
+        for line in body.splitlines():
             stripped = line.strip()
             if stripped.startswith("# "):
                 heading = stripped[2:].strip()
@@ -205,15 +302,20 @@ class OpenAICompatibleEmbedder(BaseEmbedder):
                 timeout=timeout_seconds,
             )
 
-    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+    async def embed_texts(self, texts: list[str], *, batch_size: int = 32) -> list[list[float]]:
         if not texts:
             return []
-        response = await self._client.embeddings.create(model=self.model, input=texts)
-        ordered = sorted(response.data, key=lambda item: item.index)
-        vectors = [list(item.embedding) for item in ordered]
-        if vectors:
-            self.dimension = len(vectors[0])
-        return vectors
+        all_vectors: list[list[float]] = []
+        step = max(1, batch_size)
+        for start in range(0, len(texts), step):
+            batch = texts[start : start + step]
+            response = await self._client.embeddings.create(model=self.model, input=batch)
+            ordered = sorted(response.data, key=lambda item: item.index)
+            vectors = [list(item.embedding) for item in ordered]
+            all_vectors.extend(vectors)
+        if all_vectors:
+            self.dimension = len(all_vectors[0])
+        return all_vectors
 
 
 class HashEmbedder(BaseEmbedder):
@@ -835,8 +937,9 @@ class MilvusVectorStore(BaseVectorStore):
         dim = len(embeddings[0]) if embeddings else (self.dimension or 1536)
         await asyncio.to_thread(self._ensure_collection_sync, dim)
 
-        rows = [
-            {
+        rows = []
+        for c, vec in zip(chunks, embeddings, strict=True):
+            row: dict[str, Any] = {
                 "chunk_id": c.chunk_id,
                 "vector": list(vec),
                 "doc_id": c.doc_id,
@@ -847,8 +950,11 @@ class MilvusVectorStore(BaseVectorStore):
                 "source": c.source,
                 "metadata_json": json.dumps(c.metadata, ensure_ascii=False),
             }
-            for c, vec in zip(chunks, embeddings, strict=True)
-        ]
+            for key in ("game", "category", "entity_name", "section"):
+                val = c.metadata.get(key)
+                if isinstance(val, str) and val:
+                    row[key] = val
+            rows.append(row)
         await asyncio.to_thread(
             self._client.upsert,
             collection_name=self.collection_name,
@@ -1001,10 +1107,12 @@ class KnowledgeBase:
         store: BaseVectorStore | None = None,
         embedder: BaseEmbedder | None = None,
         config: RAGConfig | None = None,
+        doc_store: KBDocumentStore | None = None,
     ) -> None:
         self.config = config or RAGConfig()
         self.store: BaseVectorStore = store or InMemoryVectorStore()
         self.embedder: BaseEmbedder = embedder or HashEmbedder()
+        self.doc_store: KBDocumentStore | None = doc_store
 
     @classmethod
     def from_config(
@@ -1014,6 +1122,7 @@ class KnowledgeBase:
         api_key: str = "",
         base_url: str = "https://api.openai.com/v1",
         database_url: str = "",
+        doc_store: KBDocumentStore | None = None,
     ) -> KnowledgeBase:
         resolved_emb_base = config.embedding_base_url or base_url
         resolved_emb_key = (
@@ -1075,7 +1184,7 @@ class KnowledgeBase:
         else:
             store = InMemoryVectorStore()
 
-        return cls(store=store, embedder=embedder, config=config)
+        return cls(store=store, embedder=embedder, config=config, doc_store=doc_store)
 
     async def add_text(
         self,
@@ -1085,36 +1194,75 @@ class KnowledgeBase:
         source: str = "",
         doc_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        raw_content: str | None = None,
+        content_hash: str | None = None,
+        replace: bool = True,
     ) -> DocumentInfo:
         clean_title = title.strip()
         if not clean_title:
             raise ValueError("Document title must not be empty")
-        pieces = chunk_text(
-            content,
+
+        fm_meta, body = parse_markdown_frontmatter(content)
+        merged_meta: dict[str, Any] = {**fm_meta, **(metadata or {})}
+        if "entity_name" not in merged_meta:
+            entity = merged_meta.get("character") or merged_meta.get("name") or ""
+            if entity:
+                merged_meta["entity_name"] = entity
+
+        section_chunks = chunk_markdown(
+            body,
             chunk_size=self.config.chunk_size,
             chunk_overlap=self.config.chunk_overlap,
         )
-        if not pieces:
+        if not section_chunks:
             raise ValueError("Document content must not be empty")
 
         resolved_doc_id = doc_id or uuid4().hex[:12]
-        extra_meta = dict(metadata or {})
-        chunks = [
-            DocumentChunk(
-                chunk_id=f"{resolved_doc_id}:{idx}",
-                doc_id=resolved_doc_id,
-                title=clean_title,
-                content=piece,
-                chunk_index=idx,
-                source=source,
-                metadata=extra_meta,
+        if replace and doc_id:
+            await self.store.delete_document(resolved_doc_id)
+
+        chunks: list[DocumentChunk] = []
+        for idx, (section, piece) in enumerate(section_chunks):
+            chunk_meta = dict(merged_meta)
+            if section:
+                chunk_meta["section"] = section
+            chunks.append(
+                DocumentChunk(
+                    chunk_id=f"{resolved_doc_id}:{idx}",
+                    doc_id=resolved_doc_id,
+                    title=clean_title,
+                    content=piece,
+                    chunk_index=idx,
+                    source=source,
+                    metadata=chunk_meta,
+                )
             )
-            for idx, piece in enumerate(pieces)
-        ]
         # Embed title + content together so title keywords boost retrieval recall.
         embed_inputs = [f"{clean_title}\n{c.content}" for c in chunks]
         embeddings = await self.embedder.embed_texts(embed_inputs)
         await self.store.upsert(chunks, embeddings)
+
+        if self.doc_store is not None:
+            canonical_raw = content if raw_content is None else raw_content
+            resolved_hash = (
+                content_hash
+                if content_hash
+                else hashlib.sha256(canonical_raw.encode("utf-8")).hexdigest()
+            )
+            await self.doc_store.upsert_document(
+                doc_id=resolved_doc_id,
+                title=clean_title,
+                raw_content=canonical_raw,
+                content_hash=resolved_hash,
+                source=source,
+                source_url=str(merged_meta.get("source", "")),
+                game=str(merged_meta.get("game", "")),
+                category=str(merged_meta.get("category", "")),
+                entity_name=str(merged_meta.get("entity_name", "")),
+                metadata=merged_meta,
+                chunk_count=len(chunks),
+            )
+
         return DocumentInfo(
             doc_id=resolved_doc_id,
             title=clean_title,
@@ -1139,14 +1287,31 @@ class KnowledgeBase:
             source=str(file_path),
             doc_id=doc_id,
             metadata=metadata,
+            raw_content=text,
         )
 
     async def list_documents(self) -> list[DocumentInfo]:
+        if self.doc_store is not None:
+            records = await self.doc_store.list_documents()
+            return [
+                DocumentInfo(
+                    doc_id=r.doc_id,
+                    title=r.title,
+                    source=r.source,
+                    chunk_count=r.chunk_count,
+                    created_at=r.created_at,
+                )
+                for r in records
+            ]
         return await self.store.list_documents()
 
     async def delete_document(self, doc_id: str) -> bool:
-        deleted = await self.store.delete_document(doc_id.strip())
-        return deleted > 0
+        clean_id = doc_id.strip()
+        deleted_chunks = await self.store.delete_document(clean_id)
+        deleted_doc = False
+        if self.doc_store is not None:
+            deleted_doc = await self.doc_store.delete_document(clean_id)
+        return deleted_chunks > 0 or deleted_doc
 
     async def search(
         self,
@@ -1261,8 +1426,31 @@ class WikiRAGPlugin(BasePlugin):
             docs = await self.kb.list_documents()
             if not docs:
                 return "Knowledge base is currently empty."
-            lines = [f"Indexed documents ({len(docs)}):"]
+            if rest:
+                kw = rest.lower()
+                docs = [
+                    d
+                    for d in docs
+                    if kw in d.doc_id.lower() or kw in d.title.lower() or kw in d.source.lower()
+                ]
+                if not docs:
+                    return f"No documents matching '{rest}'."
+            total_chunks = sum(d.chunk_count for d in docs)
+            if len(docs) <= 30:
+                lines = [f"Indexed documents ({len(docs)}, {total_chunks} chunks):"]
+                for doc in docs:
+                    lines.append(f"- {doc.doc_id} | {doc.title} ({doc.chunk_count} chunks)")
+                return "\n".join(lines)
+
+            prefix_counts: dict[str, int] = {}
             for doc in docs:
+                prefix = doc.doc_id.split("/", 1)[0] if "/" in doc.doc_id else "other"
+                prefix_counts[prefix] = prefix_counts.get(prefix, 0) + 1
+            lines = [f"Indexed documents ({len(docs)}, {total_chunks} chunks):"]
+            for prefix, count in sorted(prefix_counts.items()):
+                lines.append(f"- [{prefix}] {count} docs")
+            lines.append("Sample (first 15, use `/kb list <keyword>` to filter):")
+            for doc in docs[:15]:
                 lines.append(f"- {doc.doc_id} | {doc.title} ({doc.chunk_count} chunks)")
             return "\n".join(lines)
 

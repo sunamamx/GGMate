@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +23,52 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 class Base(DeclarativeBase):
     """Shared declarative base across plugins, memory, and scheduler."""
+
+
+class KBDocument(Base):
+    """Canonical source-of-truth table for RAG knowledge base documents (PG / SQLite)."""
+
+    __tablename__ = "kb_documents"
+
+    doc_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    game: Mapped[str] = mapped_column(String(32), nullable=False, default="", index=True)
+    category: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
+    entity_name: Mapped[str] = mapped_column(String(256), nullable=False, default="", index=True)
+    source: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    source_url: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
+    raw_content: Mapped[str] = mapped_column(Text, nullable=False)
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+@dataclass(slots=True)
+class KBDocumentRecord:
+    doc_id: str
+    title: str
+    game: str
+    category: str
+    entity_name: str
+    source: str
+    source_url: str
+    content_hash: str
+    raw_content: str
+    metadata: dict[str, Any]
+    chunk_count: int
+    created_at: datetime
+    updated_at: datetime
 
 
 class AccountBinding(Base):
@@ -284,6 +331,127 @@ class AccountStore:
                 AccountBinding.game == game,
             )
             row = (await session.execute(stmt)).scalar_one_or_none()
+            if row is None:
+                return False
+            await session.delete(row)
+            await session.commit()
+            return True
+
+
+class KBDocumentStore:
+    """Persistent canonical store for knowledge base raw documents and metadata."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    @staticmethod
+    def _to_record(row: KBDocument) -> KBDocumentRecord:
+        meta: dict[str, Any] = {}
+        if row.metadata_json:
+            try:
+                parsed = json.loads(row.metadata_json)
+                if isinstance(parsed, dict):
+                    meta = parsed
+            except json.JSONDecodeError:
+                meta = {}
+        return KBDocumentRecord(
+            doc_id=row.doc_id,
+            title=row.title,
+            game=row.game,
+            category=row.category,
+            entity_name=row.entity_name,
+            source=row.source,
+            source_url=row.source_url,
+            content_hash=row.content_hash,
+            raw_content=row.raw_content,
+            metadata=meta,
+            chunk_count=row.chunk_count,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+    async def list_hashes(self) -> dict[str, str]:
+        """Return `{doc_id: content_hash}` for fast incremental ingestion diffing."""
+        async with self._db.session_factory() as session:
+            stmt = select(KBDocument.doc_id, KBDocument.content_hash)
+            rows = (await session.execute(stmt)).all()
+            return {str(doc_id): str(content_hash) for doc_id, content_hash in rows}
+
+    async def upsert_document(
+        self,
+        *,
+        doc_id: str,
+        title: str,
+        raw_content: str,
+        content_hash: str,
+        source: str = "",
+        source_url: str = "",
+        game: str = "",
+        category: str = "",
+        entity_name: str = "",
+        metadata: dict[str, Any] | None = None,
+        chunk_count: int = 0,
+    ) -> KBDocumentRecord:
+        now = datetime.now(UTC)
+        meta_str = json.dumps(metadata or {}, ensure_ascii=False)
+        async with self._db.session_factory() as session:
+            row = await session.get(KBDocument, doc_id)
+            if row is None:
+                row = KBDocument(
+                    doc_id=doc_id,
+                    title=title,
+                    game=game,
+                    category=category,
+                    entity_name=entity_name,
+                    source=source,
+                    source_url=source_url,
+                    content_hash=content_hash,
+                    raw_content=raw_content,
+                    metadata_json=meta_str,
+                    chunk_count=chunk_count,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.title = title
+                row.game = game
+                row.category = category
+                row.entity_name = entity_name
+                row.source = source
+                row.source_url = source_url
+                row.content_hash = content_hash
+                row.raw_content = raw_content
+                row.metadata_json = meta_str
+                row.chunk_count = chunk_count
+                row.updated_at = now
+            await session.commit()
+            await session.refresh(row)
+            return self._to_record(row)
+
+    async def get_document(self, doc_id: str) -> KBDocumentRecord | None:
+        async with self._db.session_factory() as session:
+            row = await session.get(KBDocument, doc_id)
+            return self._to_record(row) if row is not None else None
+
+    async def list_documents(
+        self,
+        *,
+        game: str | None = None,
+        category: str | None = None,
+    ) -> list[KBDocumentRecord]:
+        async with self._db.session_factory() as session:
+            stmt = select(KBDocument).order_by(KBDocument.doc_id)
+            if game:
+                stmt = stmt.where(KBDocument.game == game)
+            if category:
+                stmt = stmt.where(KBDocument.category == category)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [self._to_record(r) for r in rows]
+
+    async def delete_document(self, doc_id: str) -> bool:
+        async with self._db.session_factory() as session:
+            row = await session.get(KBDocument, doc_id)
             if row is None:
                 return False
             await session.delete(row)

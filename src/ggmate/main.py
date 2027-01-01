@@ -23,6 +23,7 @@ from ggmate.agent.rag import KnowledgeBase, WikiRAGPlugin
 from ggmate.api.push import build_push_router
 from ggmate.config import Settings, load_settings
 from ggmate.core.bus import EventBus
+from ggmate.core.group_chat import GroupChatManager, GroupChatPlugin
 from ggmate.core.guard import Guard
 from ggmate.core.plugin_sdk import PluginRegistry
 from ggmate.core.router import HybridRouter
@@ -85,6 +86,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     memory = MemoryManager(short_term=short_term, long_term=long_term)
     multimodal = MultimodalPipeline(config=cfg.multimodal, api_key=cfg.llm.api_key)
 
+    # Group ambient memory & proactive chat controller
+    group_chat = GroupChatManager(cfg.router.proactive_chat)
+    registry.register(GroupChatPlugin(manager=group_chat))
+
     # Autonomous LangGraph Agent (wired when LLM API key or custom/local base_url is configured)
     llm_client: OpenAICompatibleLLMClient | None = None
     agent: AutonomousAgent | None = None
@@ -99,6 +104,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             memory=memory,
             max_steps=cfg.llm.max_steps,
             multimodal_preprocessor=multimodal.preprocess_event,
+            group_chat=group_chat,
         )
 
     # Hybrid router & EventBus
@@ -107,6 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         registry=registry,
         guard=guard,
         ai_fallback_handler=agent.handle if agent is not None else None,
+        group_chat=group_chat,
     )
     bus = EventBus(guard=guard, handler=router.route)
 
@@ -186,6 +193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.guard = guard
     app.state.registry = registry
     app.state.router = router
+    app.state.group_chat = group_chat
     app.state.bus = bus
     app.state.memory = memory
     app.state.multimodal = multimodal

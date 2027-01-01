@@ -155,12 +155,12 @@ class DPSCalcPlugin(BasePlugin):
     @command(
         "dps",
         aliases=("calc",),
-        help="Calculate deterministic DPS: /dps atk=2200 mult=3.5 cr=75% cd=180% dmg=90% [game=genshin|hsr]",
+        help="Calculate deterministic DPS: #dps atk=2200 mult=3.5 cr=75% cd=180% dmg=90% [game=genshin|hsr]",
     )
     async def cmd_dps(self, event: MessageEvent, args: str, ctx: ToolContext) -> str:
         if not args.strip():
             return (
-                "Usage: /dps atk=2200 mult=3.5 cr=75% cd=180% dmg=90% "
+                "Usage: #dps atk=2200 mult=3.5 cr=75% cd=180% dmg=90% "
                 "[game=genshin|hsr] [reaction=vaporize_pyro] [em=120] [rot=1]"
             )
         try:

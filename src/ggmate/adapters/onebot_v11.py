@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import re
@@ -313,13 +314,23 @@ class OneBotV11Adapter(BaseAdapter):
 
             await websocket.accept()
             self._ws = websocket
+            pending_tasks: set[asyncio.Task[Any]] = set()
+
+            async def _dispatch(evt: MessageEvent) -> None:
+                try:
+                    await bus.publish(evt)
+                except Exception as exc:
+                    logger.exception("OneBot Reverse WS event dispatch failed: %s", exc)
+
             try:
                 while True:
                     payload = await websocket.receive_json()
                     if isinstance(payload, dict):
                         event = self.parse_event(payload)
                         if event is not None:
-                            await bus.publish(event)
+                            task = asyncio.create_task(_dispatch(event))
+                            pending_tasks.add(task)
+                            task.add_done_callback(pending_tasks.discard)
             except WebSocketDisconnect:
                 logger.info("OneBot Reverse WS client disconnected")
             finally:

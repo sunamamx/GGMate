@@ -39,9 +39,23 @@ class GroupAITriggerConfig(BaseModel):
     wake_words: list[str] = Field(default_factory=lambda: ["ggmate", "小助手"])
 
 
+class ProactiveChatConfig(BaseModel):
+    enabled: bool = False
+    platforms: list[str] = Field(default_factory=lambda: ["onebot_v11"])
+    allowed_groups: list[str] = Field(default_factory=list)
+    trigger_probability: float = Field(default=0.3, ge=0.0, le=1.0)
+    active_duration_seconds: int = Field(default=300, ge=10)
+    cooldown_duration_seconds: int = Field(default=120, ge=0)
+    activate_on_mention: bool = True
+    ambient_window_size: int = Field(default=20, ge=0)
+    blocked_keywords: list[str] = Field(default_factory=list)
+    enable_default_safety_filter: bool = True
+
+
 class RouterConfig(BaseModel):
-    command_prefixes: list[str] = Field(default_factory=lambda: ["/", "#", "!"])
+    command_prefixes: list[str] = Field(default_factory=lambda: ["#", "/", "!"])
     group_ai_trigger: GroupAITriggerConfig = Field(default_factory=GroupAITriggerConfig)
+    proactive_chat: ProactiveChatConfig = Field(default_factory=ProactiveChatConfig)
 
 
 class MockCLIAdapterConfig(BaseModel):

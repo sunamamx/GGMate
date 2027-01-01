@@ -344,11 +344,11 @@ def test_end_to_end_mock_simulator_commands(tmp_path: Path) -> None:
     app = create_app(settings)
 
     with TestClient(app) as client:
-        # /help
-        r_help = client.post("/api/v1/mock/message", json={"text": "/help", "user_id": "u1"})
+        # #help
+        r_help = client.post("/api/v1/mock/message", json={"text": "#help", "user_id": "u1"})
         assert r_help.status_code == 200
-        assert "/dps" in r_help.json()["reply"]["segments"][0]["text"]
-        assert "/checkin" in r_help.json()["reply"]["segments"][0]["text"]
+        assert "#dps" in r_help.json()["reply"]["segments"][0]["text"]
+        assert "#checkin" in r_help.json()["reply"]["segments"][0]["text"]
 
         # /dps
         r_dps = client.post(

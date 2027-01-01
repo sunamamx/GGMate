@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **52 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **57 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -60,6 +60,11 @@
   - 落地“磁盘存原图 + PG `kb_images` 存索引元数据”架构（预留 `summary` 字段供后续 VLM 扩展），新增 `KBImageStore`、AI 查图工具 `kb_find_image`、`AutonomousAgent` 带图回复（自动剥离 base64 不消耗 LLM token）、公开指令 `/img <角色或别称>`、管理员指令 `/kb addimg|imgs|delimg`、QQ 官方 `/files` 富媒体上传与纯文字自动降级，以及 `scripts/ingest_images.py`、`tests/test_kb_images.py`。
   - 新增米游社高质量一图流抓取脚本 `scripts/fetch_miyoushe_images.py`，已完成首批全量落盘（`data/kb_images/`，**106 张高清原图，0 失败**：原神西风驿站/猫冬 **48** 角色 + 星铁星穹中心 **58** 角色，含别称/版本 `.json` 元数据，已通过 `ingest_images.py --dry-run` 校验）。
 
+- **命令主前缀统一与 LLBot 群聊主动闲聊（待提交部署）**：
+  - 将默认主命令前缀调整为 `#`（仍向下兼容 `/` 与 `!`），统一更新所有内置插件的 `#help` 菜单与用法提示文案。
+  - 新增 `src/ggmate/core/group_chat.py`（`GroupChatManager` + `GroupChatPlugin`），落地**群聊旁听记忆**（每群缓存最近 20 条记录）、**3 态主动闲聊状态机**（`IDLE` 默认 `0.3` 概率触发 → `ACTIVE` 5 分钟自由聊 → `COOLDOWN` 2 分钟冷却；`@` 优先并激活自由聊）、**两层防键政围栏**（敏感词硬拦截 + 旁听历史过滤 + Prompt 红线与 `[SKIP]` 静默跳过）、**引用计数并发防抢答锁**与管理员热开关 `#chat on|off|status`。
+  - 修复 `OneBotV11Adapter` 反向 WebSocket 接收循环阻塞问题，改为非阻塞任务派发，避免机器人思考期间积压的群消息在回复后连环刷屏；新增 `tests/test_group_chat.py`（5 条用例）。
+
 ---
 
 ## 4. 平台接入进度与下一步
@@ -74,6 +79,6 @@
 ### 4.2 后续待办
 
 1. **推送代码并同步攻略图库到 `zzh`**：`git push` 触发自动部署后，将 `data/kb_images/` 传到 `zzh:/opt/ggmate/data/kb_images/` 并执行 `.venv/bin/python scripts/ingest_images.py` 完成 106 张攻略图入库。
-2. **QQ 端实测图文问答**：在 QQ 实测 `/img 冰神`、`/img 飞霄`、自然语言问配队自动附带一图流，以及 `/kb list` / `/kb imgs` / `/kb addimg`。
+2. **QQ 端实测图文问答与群聊主动闲聊**：在 QQ 实测 `#img 冰神`、`#img 飞霄`、自然语言问配队自动附带一图流、`#kb list` / `#kb imgs` / `#kb addimg`，并在 `zzh` 配置 `router.proactive_chat`（或群内发 `#chat on`）实测 LLBot 主动闲聊互动。
 3. **可选定期更新**：后续游戏大版本更新时，运行 `fetch_*.py` + `ingest_kb.py` / `ingest_images.py` 即可增量同步新增/变更文档与攻略图；如需自动同步也可接入定时任务。
 4. **可选语音能力**：接入本机 `dg-asr`（`:8090`）/ `dg-tts`（`:8091`）支持语音消息。

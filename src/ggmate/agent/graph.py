@@ -11,7 +11,12 @@ from langgraph.graph import END, START, StateGraph
 
 from ggmate.agent.llm import BaseLLMClient, ToolCallRequest
 from ggmate.agent.memory import MemoryManager
-from ggmate.core.events import MediaSegment, MessageEvent, OutboundMessage, ToolContext
+from ggmate.core.events import ChatType, MediaSegment, MessageEvent, OutboundMessage, ToolContext
+from ggmate.core.group_chat import (
+    GROUP_SAFETY_GUARDRAIL_PROMPT,
+    PROACTIVE_CHAT_STYLE_PROMPT,
+    GroupChatManager,
+)
 from ggmate.core.plugin_sdk import PluginRegistry
 
 logger = logging.getLogger(__name__)
@@ -89,6 +94,11 @@ def _serialize_tool_result(result: Any) -> str:
         return str(result)
 
 
+def _is_skip_reply(text: str) -> bool:
+    stripped = text.strip().upper()
+    return stripped == "SKIP" or stripped.startswith("[SKIP]")
+
+
 class AutonomousAgent:
     """Fully autonomous LangGraph agent wired as HybridRouter.ai_fallback_handler.
 
@@ -105,6 +115,7 @@ class AutonomousAgent:
         max_steps: int = 6,
         system_prompt: str | None = None,
         multimodal_preprocessor: MultimodalPreprocessor | None = None,
+        group_chat: GroupChatManager | None = None,
     ) -> None:
         self.llm = llm
         self.registry = registry
@@ -112,6 +123,7 @@ class AutonomousAgent:
         self.max_steps = max(1, int(max_steps))
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
         self.multimodal_preprocessor = multimodal_preprocessor
+        self.group_chat = group_chat
         self._graph = self._build_graph()
 
     def _build_graph(self) -> Any:
@@ -148,9 +160,29 @@ class AutonomousAgent:
         if memory_ctx:
             sys_prompt = f"{sys_prompt}\n\n{memory_ctx}"
 
+        event = state["event"]
+        chat_mode = str(event.raw_payload.get("_ggmate_chat_mode") or "")
+        if ctx.chat_type in (ChatType.GROUP, ChatType.GUILD_CHANNEL) and self.group_chat is not None:
+            sys_prompt = f"{sys_prompt}\n\n{GROUP_SAFETY_GUARDRAIL_PROMPT}"
+            if chat_mode in ("proactive", "active_chat"):
+                sys_prompt = f"{sys_prompt}\n\n{PROACTIVE_CHAT_STYLE_PROMPT}"
+            ambient_ctx = self.group_chat.format_ambient_context(
+                ctx.platform.value, ctx.channel_id, exclude_latest=True
+            )
+            if ambient_ctx:
+                sys_prompt = f"{sys_prompt}\n\n{ambient_ctx}"
+
+        user_content = state["user_content"]
+        if (
+            chat_mode in ("proactive", "active_chat")
+            and isinstance(user_content, str)
+            and event.user_name
+        ):
+            user_content = f"[{event.user_name}]: {user_content}"
+
         messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
         messages.extend(history)
-        messages.append({"role": "user", "content": state["user_content"]})
+        messages.append({"role": "user", "content": user_content})
 
         return {
             "memory_context": memory_ctx,
@@ -267,7 +299,8 @@ class AutonomousAgent:
         }
 
     async def _node_save_memory(self, state: AgentState) -> dict[str, Any]:
-        if state.get("error") or not state.get("final_reply"):
+        final_reply = state.get("final_reply") or ""
+        if state.get("error") or not final_reply or _is_skip_reply(final_reply):
             return {}
         ctx = state["ctx"]
         try:
@@ -327,12 +360,24 @@ class AutonomousAgent:
             final_state = await self._graph.ainvoke(initial_state)
             reply = (final_state.get("final_reply") or "").strip()
             images = list(final_state.get("outbound_images") or [])
+            if _is_skip_reply(reply) and not images:
+                return None
             if not reply and not images:
                 return None
+            chat_mode = str(event.raw_payload.get("_ggmate_chat_mode") or "")
+            reply_to_id = None if chat_mode in ("proactive", "active_chat") else event.event_id
             if not images:
-                return OutboundMessage.reply_text(event, reply)
+                return OutboundMessage(
+                    platform=event.platform,
+                    bot_id=event.bot_id,
+                    chat_type=event.chat_type,
+                    channel_id=event.channel_id,
+                    user_id=event.user_id,
+                    reply_to_id=reply_to_id,
+                    segments=[MediaSegment.from_text(reply)],
+                )
             segments: list[MediaSegment] = []
-            if reply:
+            if reply and not _is_skip_reply(reply):
                 segments.append(MediaSegment.from_text(reply))
             segments.extend(images)
             return OutboundMessage(
@@ -341,7 +386,7 @@ class AutonomousAgent:
                 chat_type=event.chat_type,
                 channel_id=event.channel_id,
                 user_id=event.user_id,
-                reply_to_id=event.event_id,
+                reply_to_id=reply_to_id,
                 segments=segments,
             )
         except Exception as exc:

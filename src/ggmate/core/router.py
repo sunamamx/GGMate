@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 
 from ggmate.config import RouterConfig
 from ggmate.core.events import ChatType, MessageEvent, OutboundMessage, ToolContext
+from ggmate.core.group_chat import GroupChatManager
 from ggmate.core.guard import Guard
 from ggmate.core.plugin_sdk import PluginRegistry
 
@@ -24,11 +25,13 @@ class HybridRouter:
         registry: PluginRegistry,
         guard: Guard,
         ai_fallback_handler: AIFallbackHandler | None = None,
+        group_chat: GroupChatManager | None = None,
     ) -> None:
         self._config = config
         self._registry = registry
         self._guard = guard
         self.ai_fallback_handler = ai_fallback_handler
+        self.group_chat = group_chat
 
     def _strip_prefix(self, text: str) -> tuple[bool, str]:
         stripped = text.strip()
@@ -73,7 +76,7 @@ class HybridRouter:
                 if cmd.private_only and event.chat_type != ChatType.PRIVATE:
                     return OutboundMessage.reply_text(
                         event,
-                        f"For your security, '/{cmd.name}' can only be used in a private chat.",
+                        f"For your security, '#{cmd.name}' can only be used in a private chat.",
                     )
 
                 args_text = (match.group(1) or "").strip()
@@ -85,12 +88,27 @@ class HybridRouter:
                     return result
                 return OutboundMessage.reply_text(event, str(result))
 
-        # 2. Natural-language AI fallback with group trigger gating
-        if (
-            event.chat_type in (ChatType.GROUP, ChatType.GUILD_CHANNEL)
-            and not self._should_trigger_group_ai(event)
-        ):
-            return None
+        # 2. Natural-language AI fallback with group trigger gating & proactive chat
+        if event.chat_type in (ChatType.GROUP, ChatType.GUILD_CHANNEL):
+            explicit = self._should_trigger_group_ai(event)
+            if self.group_chat is not None:
+                self.group_chat.record_user_message(event)
+                decision = self.group_chat.evaluate(event, explicitly_triggered=explicit)
+                if not decision.should_reply:
+                    return None
+                if self.ai_fallback_handler is None:
+                    return None
+                event.raw_payload["_ggmate_chat_mode"] = decision.mode
+                with self.group_chat.busy_guard(event.platform.value, event.channel_id):
+                    reply = await self.ai_fallback_handler(event, ctx)
+                if reply is not None and reply.text:
+                    self.group_chat.record_bot_reply(
+                        event.platform.value, event.channel_id, reply.text
+                    )
+                return reply
+
+            if not explicit:
+                return None
 
         if self.ai_fallback_handler is not None:
             return await self.ai_fallback_handler(event, ctx)

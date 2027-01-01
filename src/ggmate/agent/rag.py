@@ -1459,7 +1459,7 @@ class WikiRAGPlugin(BasePlugin):
     @command(
         "img",
         aliases=("图", "一图流"),
-        help="Send a stored character guide infographic: /img <character_name>",
+        help="Send a stored character guide infographic: #img <character_name>",
     )
     async def cmd_img(
         self,
@@ -1470,7 +1470,7 @@ class WikiRAGPlugin(BasePlugin):
         del ctx
         query = args_text.strip()
         if not query:
-            return "用法: /img <角色名或别称>，例如 /img 安娜丝塔夏"
+            return "用法: #img <角色名或别称>，例如 #img 安娜丝塔夏"
         if self.image_store is None:
             return "当前未启用攻略图库。"
         records = await self.image_store.search_images(query, limit=1)
@@ -1530,7 +1530,7 @@ class WikiRAGPlugin(BasePlugin):
         owner_only=True,
         help=(
             "Manage wiki knowledge base (owner only): "
-            "/kb add|list|delete|search, /kb addimg|imgs|delimg"
+            "#kb add|list|delete|search, #kb addimg|imgs|delimg"
         ),
     )
     async def cmd_kb(
@@ -1544,13 +1544,13 @@ class WikiRAGPlugin(BasePlugin):
         if not raw:
             return (
                 "Usage:\n"
-                "- /kb add <title> | <content>\n"
-                "- /kb list [keyword]\n"
-                "- /kb delete <doc_id>\n"
-                "- /kb search <query>\n"
-                "- /kb addimg <game> <entity> [source] [version] [aliases=a,b] (attach image)\n"
-                "- /kb imgs [keyword]\n"
-                "- /kb delimg <image_id>"
+                "- #kb add <title> | <content>\n"
+                "- #kb list [keyword]\n"
+                "- #kb delete <doc_id>\n"
+                "- #kb search <query>\n"
+                "- #kb addimg <game> <entity> [source] [version] [aliases=a,b] (attach image)\n"
+                "- #kb imgs [keyword]\n"
+                "- #kb delimg <image_id>"
             )
 
         parts = raw.split(maxsplit=1)
@@ -1559,12 +1559,12 @@ class WikiRAGPlugin(BasePlugin):
 
         if subcmd == "add":
             if "|" not in rest:
-                return "Invalid syntax. Use: /kb add <title> | <content>"
+                return "Invalid syntax. Use: #kb add <title> | <content>"
             title, _, content = rest.partition("|")
             title = title.strip()
             content = content.strip()
             if not title or not content:
-                return "Both title and content are required. Use: /kb add <title> | <content>"
+                return "Both title and content are required. Use: #kb add <title> | <content>"
             info = await self.kb.add_text(title, content, source="command:/kb")
             return (
                 f"Added document '{info.title}' "
@@ -1598,14 +1598,14 @@ class WikiRAGPlugin(BasePlugin):
             lines = [f"Indexed documents ({len(docs)}, {total_chunks} chunks):"]
             for prefix, count in sorted(prefix_counts.items()):
                 lines.append(f"- [{prefix}] {count} docs")
-            lines.append("Sample (first 15, use `/kb list <keyword>` to filter):")
+            lines.append("Sample (first 15, use `#kb list <keyword>` to filter):")
             for doc in docs[:15]:
                 lines.append(f"- {doc.doc_id} | {doc.title} ({doc.chunk_count} chunks)")
             return "\n".join(lines)
 
         if subcmd == "delete":
             if not rest:
-                return "Usage: /kb delete <doc_id>"
+                return "Usage: #kb delete <doc_id>"
             deleted = await self.kb.delete_document(rest)
             if deleted:
                 return f"Deleted document '{rest}'."
@@ -1613,7 +1613,7 @@ class WikiRAGPlugin(BasePlugin):
 
         if subcmd == "search":
             if not rest:
-                return "Usage: /kb search <query>"
+                return "Usage: #kb search <query>"
             hits = await self.kb.search(rest)
             if not hits:
                 return f"No results found for: {rest}"
@@ -1634,7 +1634,7 @@ class WikiRAGPlugin(BasePlugin):
             tokens = rest.split()
             if len(tokens) < 2:
                 return (
-                    "Usage: /kb addimg <game> <entity> [source] [version] [aliases=a,b] "
+                    "Usage: #kb addimg <game> <entity> [source] [version] [aliases=a,b] "
                     "(send with an attached image)"
                 )
             img_seg = next((s for s in event.segments if s.type == "image"), None)
@@ -1739,7 +1739,7 @@ class WikiRAGPlugin(BasePlugin):
             if self.image_store is None:
                 return "Image store is not enabled."
             if not rest:
-                return "Usage: /kb delimg <image_id>"
+                return "Usage: #kb delimg <image_id>"
             target_id = rest.strip()
             existing = await self.image_store.get_image(target_id)
             deleted = await self.image_store.delete_image(target_id)
@@ -1756,6 +1756,6 @@ class WikiRAGPlugin(BasePlugin):
             return f"Deleted image '{target_id}'."
 
         return (
-            f"Unknown /kb subcommand '{subcmd}'. "
+            f"Unknown #kb subcommand '{subcmd}'. "
             "Supported: add, list, delete, search, addimg, imgs, delimg."
         )

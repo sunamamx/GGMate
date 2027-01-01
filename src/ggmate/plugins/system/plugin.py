@@ -1,4 +1,4 @@
-"""Built-in system commands: /ping, /help, /status, /plugins."""
+"""Built-in system commands: #ping, #help, #status, #plugins."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from ggmate.core.plugin_sdk import BasePlugin, command
 class SystemPlugin(BasePlugin):
     name = "system"
     version = "1.0.0"
-    description = "Core system commands (/ping, /help, /status, /plugins)"
+    description = "Core system commands (#ping, #help, #status, #plugins)"
 
     @command("ping", help="Check if the bot is alive")
     async def cmd_ping(self, event: MessageEvent, args: str, ctx: ToolContext) -> str:
@@ -30,7 +30,7 @@ class SystemPlugin(BasePlugin):
             if cmd.owner_only:
                 flags.append("owner")
             flag_str = f" [{', '.join(flags)}]" if flags else ""
-            lines.append(f"  /{cmd.name}{flag_str} - {cmd.help or 'No description'}")
+            lines.append(f"  #{cmd.name}{flag_str} - {cmd.help or 'No description'}")
         return "\n".join(lines)
 
     @command("status", help="Show bot status summary")

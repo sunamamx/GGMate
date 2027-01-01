@@ -274,11 +274,11 @@ class HoyoQueryPlugin(BasePlugin):
         raw = await client.fetch_uid(uid)
         return client.parse_showcase(uid, raw)
 
-    @command("uid", aliases=("panel",), help="Query Genshin/HSR UID panel: /uid <uid> [genshin|hsr]")
+    @command("uid", aliases=("panel",), help="Query Genshin/HSR UID panel: #uid <uid> [genshin|hsr]")
     async def cmd_uid(self, event: MessageEvent, args: str, ctx: ToolContext) -> str:
         parts = args.split()
         if not parts:
-            return "Usage: /uid <UID> [genshin|hsr]"
+            return "Usage: #uid <UID> [genshin|hsr]"
         uid = parts[0].strip()
         game = parts[1].lower() if len(parts) > 1 and parts[1].lower() in {"genshin", "hsr"} else "genshin"
         if not uid.isdigit():
@@ -289,7 +289,7 @@ class HoyoQueryPlugin(BasePlugin):
             return f"Failed to query {game} UID {uid}: {exc}"
         return _format_panel_summary(panel)
 
-    @command("note", aliases=("resin", "stamina"), help="Query real-time resin/stamina (requires /bind): /note [genshin|hsr]")
+    @command("note", aliases=("resin", "stamina"), help="Query real-time resin/stamina (requires #bind): #note [genshin|hsr]")
     async def cmd_note(self, event: MessageEvent, args: str, ctx: ToolContext) -> str:
         game = args.strip().lower() if args.strip().lower() in {"genshin", "hsr"} else "genshin"
         result = await self.tool_query_realtime_note(RealtimeNoteInput(game=game), ctx=ctx)
@@ -335,7 +335,7 @@ class HoyoQueryPlugin(BasePlugin):
         )
         if record is None or not record.cookie:
             return {
-                "error": f"No bound {args.game} cookie found. Send '/bind {args.game} <uid> <cookie>' in private chat first."
+                "error": f"No bound {args.game} cookie found. Send '#bind {args.game} <uid> <cookie>' in private chat first."
             }
         region = record.region or detect_region_from_uid(record.uid)
         return await self._note_fetcher(record.uid, record.cookie, args.game, region)

@@ -460,7 +460,7 @@ class SchedulerPlugin(BasePlugin):
 
     name = "scheduler"
     version = "1.0.0"
-    description = "Timed reminders via /remind command and autonomous set_reminder tool"
+    description = "Timed reminders via #remind command and autonomous set_reminder tool"
 
     def __init__(
         self,
@@ -517,14 +517,14 @@ class SchedulerPlugin(BasePlugin):
     @command(
         "remind",
         aliases=("timer",),
-        help="Set a timed reminder (e.g., /remind 30m Resin is full, /remind 2h Abyss reset)",
+        help="Set a timed reminder (e.g., #remind 30m Resin is full, #remind 2h Abyss reset)",
     )
     async def cmd_remind(
         self, event: MessageEvent, args: str, ctx: ToolContext
     ) -> str:
         parts = args.strip().split(maxsplit=1)
         if len(parts) < 2:
-            return "Usage: /remind <duration: 30m|2h|1d> <message>"
+            return "Usage: #remind <duration: 30m|2h|1d> <message>"
 
         duration_str, message = parts[0], parts[1].strip()
         delta = parse_duration(duration_str)

@@ -159,12 +159,12 @@ class HoyoCheckinPlugin(BasePlugin):
     @command(
         "bind",
         private_only=True,
-        help="Bind Genshin/HSR UID and cookie (private chat only): /bind <genshin|hsr> <uid> <cookie>",
+        help="Bind Genshin/HSR UID and cookie (private chat only): #bind <genshin|hsr> <uid> <cookie>",
     )
     async def cmd_bind(self, event: MessageEvent, args: str, ctx: ToolContext) -> str:
         parts = args.split(maxsplit=2)
         if len(parts) < 3:
-            return "Usage (private chat only): /bind <genshin|hsr> <uid> <cookie>"
+            return "Usage (private chat only): #bind <genshin|hsr> <uid> <cookie>"
         game = parts[0].lower()
         uid = parts[1].strip()
         cookie = parts[2].strip()
@@ -192,12 +192,12 @@ class HoyoCheckinPlugin(BasePlugin):
     @command(
         "unbind",
         private_only=True,
-        help="Unbind Genshin/HSR account (private chat only): /unbind <genshin|hsr>",
+        help="Unbind Genshin/HSR account (private chat only): #unbind <genshin|hsr>",
     )
     async def cmd_unbind(self, event: MessageEvent, args: str, ctx: ToolContext) -> str:
         game = args.strip().lower()
         if game not in {"genshin", "hsr"}:
-            return "Usage: /unbind <genshin|hsr>"
+            return "Usage: #unbind <genshin|hsr>"
         store = self._get_account_store()
         removed = await store.unbind_account(
             platform=ctx.platform.value, user_id=ctx.user_id, game=game
@@ -207,12 +207,12 @@ class HoyoCheckinPlugin(BasePlugin):
     @command(
         "checkin",
         aliases=("sign",),
-        help="Run Genshin/HSR daily check-in: /checkin [genshin|hsr|all]",
+        help="Run Genshin/HSR daily check-in: #checkin [genshin|hsr|all]",
     )
     async def cmd_checkin(self, event: MessageEvent, args: str, ctx: ToolContext) -> str:
         raw_game = args.strip().lower() or "all"
         if raw_game not in {"genshin", "hsr", "all"}:
-            return "Usage: /checkin [genshin|hsr|all]"
+            return "Usage: #checkin [genshin|hsr|all]"
         outcome = await self.tool_run_checkin(CheckinInput(game=raw_game), ctx=ctx)  # type: ignore[arg-type]
         if "error" in outcome:
             return outcome["error"]
@@ -245,7 +245,7 @@ class HoyoCheckinPlugin(BasePlugin):
 
         if not records:
             return {
-                "error": "No bound accounts found. Please send '/bind <genshin|hsr> <uid> <cookie>' in private chat first."
+                "error": "No bound accounts found. Please send '#bind <genshin|hsr> <uid> <cookie>' in private chat first."
             }
 
         results = []

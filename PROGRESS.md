@@ -1,6 +1,6 @@
 # GGMate 项目进度记录
 
-> **最后更新**：2027-01-01
+> **最后更新**：2027-01-02
 > **工作区**：`e:\AI\project-g`
 > **代码仓库**：https://github.com/sunamamx/GGMate.git
 > **开源协议**：Apache-2.0
@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **87 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片与原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **88 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>` 与原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -93,6 +93,10 @@
     - 后台异步与定时任务（`memory.py` + `group_chat.py` + `main.py`）：私聊/群聊长回复摘要、150k 历史滚动压缩、定时新闻摘要通过 OTel 空上下文 + 独立 `trace_id` 启动 detached Trace，携带 `parent_trace_id` 与同一 `session_id` 回链主对话，不拉长主对话延迟。
   - 安全与防膨胀：递归脱敏 `cookie`/`ltoken`/`stoken`/`secret`/`api_key`/`authorization`，剥离 `data:image/...;base64,...` 为占位符，超长字段按 `max_field_chars` 截断。
   - 客观复审与测试：验证 `langfuse==5.4.0` `propagate_attributes` 顺序与 OTel detached Trace 隔离；`tests/test_observability.py` 共 8 条用例全通过（含真实 `langfuse` SDK + `InMemorySpanExporter` 烟雾测试），全量 `pytest` 87 passed、`ruff` 0 告警。
+- **面板查询体验优化、角色 ID 修正与免 Cookie UID 绑定**：
+  - 优化 `PluginRegistry` 命令正则（`src/ggmate/core/plugin_sdk.py`），支持中文命令无空格紧贴参数（如 `#面板104724563`、`#绑定104724563`）与 ASCII 命令后接数字边界（`#uid104724563`），按名称长度降序匹配避免前缀抢占。
+  - `cmd_uid` 与 `query_player_panel` 改为纯图片回复（不再附带长文案导致 OneBot 折叠为合并转发）；修正 `metadata.py` 中 `10000149`（安娜丝塔夏 / `UI_AvatarIcon_Anastasya` / 冰 / C3=Q）、`10000137`（米提亚 / `UI_AvatarIcon_Mitya`）与 `10000133`（桑多涅）映射。
+  - 在 `HoyoQueryPlugin` 新增免 Cookie 的 `#绑定 <UID> [genshin|hsr]`（别名 `#绑定uid` / `#binduid`，群聊与私聊均可用，不触发自动签到且重复绑定同 UID 时保留已有 Cookie 与签到状态），并更新 `#面板` / `#圣遗物` 未绑定引导文案；`tests/test_panel_render.py` 扩展至 10 条用例全通过。
 
 ---
 

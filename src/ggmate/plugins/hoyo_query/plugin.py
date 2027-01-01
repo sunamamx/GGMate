@@ -710,6 +710,56 @@ class HoyoQueryPlugin(BasePlugin):
             return None, None
 
     @command(
+        "绑定",
+        aliases=("绑定uid", "binduid"),
+        help="免 Cookie 绑定原神/星铁 UID（群聊/私聊均可，仅用于查面板）: #绑定 <UID> [genshin|hsr]",
+    )
+    async def cmd_bind_uid(
+        self, event: MessageEvent, args: str, ctx: ToolContext
+    ) -> str:
+        store = self._get_account_store()
+        if store is None:
+            return "当前未启用账号存储，无法绑定 UID。"
+
+        parts = args.split()
+        uid = ""
+        game = "genshin"
+        for part in parts:
+            low = part.lower()
+            if low in {"genshin", "gs", "原神"}:
+                game = "genshin"
+            elif low in {"hsr", "sr", "星铁", "崩铁"}:
+                game = "hsr"
+            elif part.isdigit() and 8 <= len(part) <= 10:
+                uid = part
+
+        if not uid:
+            return "用法：#绑定 <UID> [genshin|hsr]（免 Cookie，群聊/私聊均可，绑定后直接发 #面板 即可查询）"
+
+        existing = await store.get_account(
+            platform=ctx.platform.value,
+            user_id=ctx.user_id,
+            game=game,
+        )
+        preserve_checkin = bool(existing and existing.cookie and existing.uid == uid)
+        rec = await store.bind_account(
+            platform=ctx.platform.value,
+            user_id=ctx.user_id,
+            game=game,
+            uid=uid,
+            cookie=None,
+            channel_id=existing.channel_id if preserve_checkin else ctx.channel_id,
+            chat_type=existing.chat_type if preserve_checkin else ctx.chat_type.value,
+            auto_checkin=existing.auto_checkin if preserve_checkin else False,
+        )
+        game_label = "星穹铁道" if rec.game == "hsr" else "原神"
+        region_label = "国际服" if rec.region == "os" else "国服"
+        return (
+            f"已绑定{game_label} UID {rec.uid}（{region_label}，免 Cookie）。"
+            "之后直接发送 #面板 或 #面板 角色名 即可查询。"
+        )
+
+    @command(
         "uid",
         aliases=("panel", "面板", "角色面板", "面板列表"),
         help="查询原神/星铁角色面板图: #面板 [UID|角色名] [genshin|hsr]",
@@ -735,7 +785,7 @@ class HoyoQueryPlugin(BasePlugin):
 
         resolved = await self._resolve_uid(uid, game, ctx)
         if resolved is None:
-            return "未提供 UID 且未绑定账号。用法：#面板 <UID> [genshin|hsr] 或先私聊 #bind 绑定账号。"
+            return "未提供 UID 且未绑定账号。用法：#面板 <UID> [genshin|hsr]，或先发 #绑定 <UID>（免 Cookie）绑定默认 UID。"
         resolved_uid, resolved_game = resolved
 
         try:
@@ -817,7 +867,7 @@ class HoyoQueryPlugin(BasePlugin):
 
         resolved = await self._resolve_uid(uid, "genshin", ctx)
         if resolved is None:
-            return "未提供 UID 且未绑定原神账号。用法：#圣遗物 <角色名> [UID]"
+            return "未提供 UID 且未绑定原神账号。用法：#圣遗物 <角色名> [UID]，或先发 #绑定 <UID> 绑定默认 UID。"
         resolved_uid, _ = resolved
 
         try:

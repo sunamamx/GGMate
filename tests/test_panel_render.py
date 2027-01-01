@@ -660,3 +660,113 @@ def test_audit_regressions_c3_talent_heal_bonus_alias_and_offline_sets(tmp_path:
     )
     assert bennett_res["rows"][0]["is_non_crit"] is True
     assert int(bennett_res["rows"][0]["avg_dmg"].replace(",", "")) > 1000
+
+
+@pytest.mark.asyncio
+async def test_cookieless_bind_uid_and_panel_resolution(tmp_path: Path) -> None:
+    from ggmate.core.events import ChatType, MessageEvent, OutboundMessage, Platform
+    from ggmate.core.plugin_sdk import PluginRegistry, ToolContext
+    from ggmate.core.storage import AccountStore
+
+    db = Database(f"sqlite+aiosqlite:///{tmp_path / 'bind_uid.db'}")
+    await db.init_db()
+    account_store = AccountStore(db, secret_key="test-secret-key")
+    registry = PluginRegistry()
+    registry.services["account_store"] = account_store
+
+    plugin = HoyoQueryPlugin(
+        registry=registry,
+        meta_store=GameMetadataStore(meta_dir=tmp_path),
+    )
+    registry.register(plugin)
+
+    async def _fake_fetch_panel(uid: str, game: str = "genshin") -> dict:
+        return EnkaGenshinClient(meta_store=GameMetadataStore(meta_dir=tmp_path)).parse_showcase(
+            uid, SAMPLE_ENKA_PAYLOAD
+        )
+
+    async def _fake_render_panel(
+        panel: dict, character_query: str = ""
+    ) -> tuple[str | None, dict | None]:
+        return "ZmFrZS1wbmc=", None
+
+    plugin.fetch_panel = _fake_fetch_panel  # type: ignore[method-assign]
+    plugin._try_render_panel_image = _fake_render_panel  # type: ignore[method-assign]
+
+    ev = MessageEvent(
+        platform=Platform.ONEBOT_V11,
+        bot_id="bot1",
+        chat_type=ChatType.GROUP,
+        channel_id="group_100",
+        user_id="user_42",
+        text="#绑定104724563",
+    )
+    ctx = ToolContext(
+        platform=ev.platform,
+        bot_id=ev.bot_id,
+        chat_type=ev.chat_type,
+        channel_id=ev.channel_id,
+        user_id=ev.user_id,
+    )
+
+    try:
+        # 1. Compact group command '#绑定104724563' matches and binds without cookie
+        bind_spec = next(c for c in registry.commands if c.name == "绑定")
+        m = bind_spec.pattern.match("绑定104724563")
+        assert m is not None
+        raw_args = m.group(1).strip()
+        assert raw_args == "104724563"
+
+        reply = await plugin.cmd_bind_uid(ev, raw_args, ctx)
+        assert "104724563" in reply
+        assert "免 Cookie" in reply
+
+        rec = await account_store.get_account(
+            platform="onebot_v11", user_id="user_42", game="genshin"
+        )
+        assert rec is not None
+        assert rec.uid == "104724563"
+        assert rec.region == "cn"
+        assert rec.cookie is None
+        assert rec.auto_checkin is False
+        assert await account_store.list_auto_checkin_accounts() == []
+
+        # 2. Subsequent '#面板' with no UID automatically uses bound UID
+        out = await plugin.cmd_uid(ev, "", ctx)
+        assert isinstance(out, OutboundMessage)
+        assert out.text == ""
+        assert len(out.segments) == 1
+
+        # 3. HSR overseas UID binding
+        reply_hsr = await plugin.cmd_bind_uid(ev, "800012345 hsr", ctx)
+        assert "星穹铁道" in reply_hsr
+        assert "国际服" in reply_hsr
+        rec_hsr = await account_store.get_account(
+            platform="onebot_v11", user_id="user_42", game="hsr"
+        )
+        assert rec_hsr is not None
+        assert rec_hsr.uid == "800012345"
+        assert rec_hsr.region == "os"
+
+        # 4. Existing cookie + auto_checkin preserved when re-binding same UID without cookie
+        await account_store.bind_account(
+            platform="onebot_v11",
+            user_id="user_42",
+            game="genshin",
+            uid="104724563",
+            cookie="ltuid=1; ltoken=abc",
+            auto_checkin=True,
+        )
+        await plugin.cmd_bind_uid(ev, "104724563", ctx)
+        rec_after = await account_store.get_account(
+            platform="onebot_v11", user_id="user_42", game="genshin"
+        )
+        assert rec_after is not None
+        assert rec_after.cookie == "ltuid=1; ltoken=abc"
+        assert rec_after.auto_checkin is True
+
+        # 5. Invalid input returns usage help
+        bad_reply = await plugin.cmd_bind_uid(ev, "not_a_uid", ctx)
+        assert "用法：#绑定 <UID>" in bad_reply
+    finally:
+        await db.close()

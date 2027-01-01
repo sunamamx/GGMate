@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+{{ base_css }}
+
+#container {
+  width: 820px;
+  padding: 20px 22px 16px;
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+
+.title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.title {
+  font-size: 27px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.4px;
+}
+
+.uid-pill {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--border-bright);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-sub);
+}
+
+.subtitle {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.subtitle .cmd {
+  color: var(--gold);
+  font-weight: 700;
+}
+
+.player-meta {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.meta-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.badge {
+  padding: 2.5px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-main);
+}
+
+.badge.abyss {
+  border-color: rgba(246, 201, 99, 0.45);
+  color: var(--gold);
+}
+
+.badge.theater {
+  border-color: rgba(192, 132, 252, 0.45);
+  color: #d8b4fe;
+}
+
+.signature {
+  font-size: 11px;
+  color: var(--text-muted);
+  max-width: 280px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.legend-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 13px;
+  border-radius: 10px;
+  background: rgba(11, 16, 30, 0.75);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 12px;
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+.legend-items {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.dot-updated {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+  margin-right: 4px;
+}
+
+/* ====== High-Density 3-Column Card Grid ====== */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.char-card {
+  position: relative;
+  background: rgba(13, 19, 34, 0.84);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.char-card.updated {
+  border-color: rgba(74, 222, 128, 0.45);
+  box-shadow: inset 0 0 18px rgba(74, 222, 128, 0.06);
+}
+
+.card-top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.avatar-wrap {
+  position: relative;
+  width: 54px;
+  height: 54px;
+  flex-shrink: 0;
+}
+
+.avatar {
+  width: 54px;
+  height: 54px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  display: block;
+}
+
+.elem-dot {
+  position: absolute;
+  left: -3px;
+  top: -3px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid #0b101d;
+}
+
+.cons-tag {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  padding: 0.5px 5px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 800;
+  border: 1.5px solid #0b101d;
+}
+
+.char-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.char-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.char-name {
+  font-size: 14px;
+  font-weight: 800;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.char-lv {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.score-pill {
+  font-size: 11px;
+  font-weight: 900;
+  font-style: italic;
+  flex-shrink: 0;
+}
+
+/* Weapon + Set mini row */
+.gear-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 20px;
+}
+
+.weapon-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px 1px 2px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  max-width: 102px;
+}
+
+.weapon-mini img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  border-radius: 3px;
+}
+
+.weapon-mini span {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--gold);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.set-mini {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1.5px 5px;
+  border-radius: 4px;
+  background: rgba(74, 222, 128, 0.14);
+  color: #86efac;
+  border: 1px solid rgba(74, 222, 128, 0.25);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Compact 2x3 Stats Block */
+.stats-mini {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px 6px;
+  padding: 6px 7px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+  font-size: 10.5px;
+}
+
+.stat-cell {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.stat-k {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.stat-v {
+  color: var(--text-main);
+  font-weight: 700;
+}
+
+.stat-v.hi {
+  color: var(--gold);
+}
+</style>
+</head>
+<body>
+<div id="container">
+  <div class="header">
+    <div>
+      <div class="title-row">
+        <div class="title">#{{ game_label }}面板列表</div>
+        <div class="uid-pill">UID {{ uid }}</div>
+      </div>
+      <div class="subtitle">
+        共收录 <strong>{{ characters|length }}</strong> 名角色 · 发送
+        <span class="cmd">#面板 {{ sample_char_name }}</span> 查看单角色详情与伤害，
+        <span class="cmd">#圣遗物 {{ sample_char_name }}</span> 看词条拆解
+      </div>
+    </div>
+    <div class="player-meta">
+      <div class="meta-badges">
+        <span class="badge">{{ nickname }}</span>
+        <span class="badge">Lv.{{ level }}</span>
+        {% if abyss and abyss != '---' and abyss != '-/-' and abyss != '--' %}
+        <span class="badge abyss">深渊 {{ abyss }}</span>
+        {% endif %}
+        {% if theater %}
+        <span class="badge theater">剧诗 {{ theater }}</span>
+        {% endif %}
+        {% if achievements %}
+        <span class="badge">成就 {{ achievements }}</span>
+        {% endif %}
+      </div>
+      {% if signature %}
+      <div class="signature">「{{ signature }}」</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="legend-bar">
+    <div class="legend-items">
+      <span><span class="dot-updated"></span>本次刷新</span>
+      <span>金底五星 · 紫底四星</span>
+      <span>角标: 命座 / 武器精炼 / 圣遗物套装</span>
+    </div>
+    <span>数据源: {{ source }}</span>
+  </div>
+
+  <div class="grid">
+    {% for c in characters %}
+    <div class="char-card elem-{{ c.element }} {{ 'updated' if c.is_updated else '' }}">
+      <div class="card-top">
+        <div class="avatar-wrap">
+          <img class="avatar rarity-{{ c.rarity }}" src="{{ c.avatar_uri }}" alt="{{ c.name }}" />
+          <span class="elem-dot dot-{{ c.element }}"></span>
+          <span class="cons-tag cons-{{ c.constellation }}">{{ c.constellation }}{{ '魂' if game == 'hsr' else '命' }}</span>
+        </div>
+        <div class="char-info">
+          <div class="name-row">
+            <div class="char-name-wrap">
+              {% if c.is_updated %}<span class="dot-updated"></span>{% endif %}
+              <span class="char-name">{{ c.name }}</span>
+              <span class="char-lv">Lv.{{ c.level }}</span>
+            </div>
+            {% if c.artifact_grade %}
+            <span class="score-pill grade-{{ c.artifact_grade }}">{{ '%.1f'|format(c.artifact_score) }} {{ c.artifact_grade }}</span>
+            {% endif %}
+          </div>
+
+          <div class="gear-row">
+            {% if c.weapon_name %}
+            <span class="weapon-mini">
+              {% if c.weapon_uri %}<img src="{{ c.weapon_uri }}" alt="" />{% endif %}
+              <span>精{{ c.weapon_refine }} {{ c.weapon_short }}</span>
+            </span>
+            {% endif %}
+            {% if c.set_tag %}
+            <span class="set-mini">{{ c.set_tag }}</span>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
+      <div class="stats-mini">
+        <div class="stat-cell"><span class="stat-k">生命</span><span class="stat-v">{{ '{:,.0f}'.format(c.hp) }}</span></div>
+        <div class="stat-cell"><span class="stat-k">攻击</span><span class="stat-v">{{ '{:,.0f}'.format(c.atk) }}</span></div>
+        <div class="stat-cell">
+          <span class="stat-k">{{ '速度' if game == 'hsr' else '充能' }}</span>
+          <span class="stat-v">{{ '%.0f'|format(c.spd) if game == 'hsr' else '%.0f%%'|format(c.er) }}</span>
+        </div>
+        <div class="stat-cell"><span class="stat-k">暴击</span><span class="stat-v {{ 'hi' if c.crit_rate >= 70 else '' }}">{{ '%.1f%%'|format(c.crit_rate) }}</span></div>
+        <div class="stat-cell"><span class="stat-k">暴伤</span><span class="stat-v {{ 'hi' if c.crit_dmg >= 180 else '' }}">{{ '%.1f%%'|format(c.crit_dmg) }}</span></div>
+        <div class="stat-cell">
+          <span class="stat-k">{{ '防御' if game == 'hsr' else '精通' }}</span>
+          <span class="stat-v">{{ '{:,.0f}'.format(c.def_val) if game == 'hsr' else '%.0f'|format(c.em) }}</span>
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="footer">
+    <span>Created by <strong>GGMate v3</strong> · 面板历史自动合并缓存</span>
+    <span>{{ fetched_at }}</span>
+  </div>
+</div>
+</body>
+</html>

@@ -259,7 +259,7 @@ async def test_hoyo_query_mocked_enka_mihomo_and_notes(tmp_path: Path) -> None:
             "query_player_panel", {"uid": "100012345", "game": "genshin"}, ctx
         )
         assert gi_panel["nickname"] == "Traveler"
-        assert "Furina" in gi_panel["characters"][0]["name"]
+        assert "芙宁娜" in gi_panel["characters"][0]["name"]
 
         hsr_panel = await registry.execute_tool(
             "query_player_panel", {"uid": "800012345", "game": "hsr"}, ctx

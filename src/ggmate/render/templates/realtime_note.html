@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+{{ base_css }}
+
+#container {
+  width: 620px;
+  padding: 20px 22px 16px;
+  background:
+    radial-gradient(ellipse at 18% 0%, rgba(56, 189, 248, 0.28), transparent 54%),
+    radial-gradient(ellipse at 85% 90%, rgba(167, 139, 250, 0.22), transparent 52%),
+    linear-gradient(180deg, #10172a 0%, #0a0f1d 100%);
+}
+
+.note-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.note-title {
+  font-size: 24px;
+  font-weight: 900;
+  font-style: italic;
+}
+
+.note-uid {
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 12px;
+  color: var(--text-sub);
+  font-weight: 700;
+}
+
+/* Primary Resin / Trailblaze Power Card */
+.stamina-card {
+  background: rgba(14, 21, 38, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  border-radius: 14px;
+  padding: 16px 18px;
+  margin-bottom: 12px;
+}
+
+.stamina-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 10px;
+}
+
+.stamina-label {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--cyan);
+}
+
+.stamina-val {
+  font-size: 30px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.stamina-max {
+  font-size: 15px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.progress-track {
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0284c7, #38bdf8, #a78bfa);
+}
+
+.progress-fill.warn {
+  background: linear-gradient(90deg, #ea580c, #f59e0b, #ef4444);
+}
+
+.stamina-foot {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+/* 2x2 Metrics Grid */
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.metric-card {
+  background: rgba(14, 21, 38, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.m-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.m-val {
+  font-size: 18px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.m-val.ok {
+  color: var(--green);
+}
+
+.m-val.gold {
+  color: var(--gold);
+}
+
+.m-sub {
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+/* Expeditions */
+.exp-card {
+  background: rgba(14, 21, 38, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 12px;
+  padding: 11px 14px;
+}
+
+.exp-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-sub);
+  margin-bottom: 8px;
+}
+
+.exp-list {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+
+.exp-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.exp-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+}
+
+.exp-status {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-sub);
+}
+
+.exp-status.done {
+  color: var(--green);
+}
+</style>
+</head>
+<body>
+<div id="container">
+  <div class="note-head">
+    <div class="note-title">#{{ game_label }}实时便笺</div>
+    <div class="note-uid">UID {{ uid }} · {{ now_str }}</div>
+  </div>
+
+  <div class="stamina-card">
+    <div class="stamina-top">
+      <span class="stamina-label">{{ stamina_label }}</span>
+      <div>
+        <span class="stamina-val">{{ current_stamina }}</span>
+        <span class="stamina-max"> / {{ max_stamina }}</span>
+      </div>
+    </div>
+    <div class="progress-track">
+      <div class="progress-fill {{ 'warn' if stamina_pct >= 90 else '' }}" style="width: {{ stamina_pct }}%;"></div>
+    </div>
+    <div class="stamina-foot">
+      <span>{{ recovery_text }}</span>
+      <span>当前占比 {{ stamina_pct }}%</span>
+    </div>
+  </div>
+
+  <div class="metrics-grid">
+    {% for m in metrics %}
+    <div class="metric-card">
+      <span class="m-label">{{ m.label }}</span>
+      <span class="m-val {{ m.style }}">{{ m.value }}</span>
+      {% if m.sub %}<span class="m-sub">{{ m.sub }}</span>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+
+  {% if expeditions %}
+  <div class="exp-card">
+    <div class="exp-title">探索派遣状态（{{ expeditions|length }} 项）</div>
+    <div class="exp-list">
+      {% for exp in expeditions %}
+      <div class="exp-item">
+        {% if exp.avatar_uri %}
+        <img class="exp-avatar" src="{{ exp.avatar_uri }}" alt="" />
+        {% endif %}
+        <span class="exp-status {{ 'done' if exp.is_done else '' }}">{{ exp.status_text }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="footer">
+    <span>Created by <strong>GGMate v3</strong> · 实时便笺</span>
+    <span>{{ now_str }}</span>
+  </div>
+</div>
+</body>
+</html>

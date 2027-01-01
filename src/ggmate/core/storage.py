@@ -121,6 +121,25 @@ class KBImageRecord:
     updated_at: datetime
 
 
+class PlayerPanelCache(Base):
+    """Persistent merged character showcase cache per (game, uid)."""
+
+    __tablename__ = "player_panel_cache"
+    __table_args__ = (UniqueConstraint("game", "uid", name="uq_panel_cache_game_uid"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    game: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    uid: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    profile_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    characters_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
 class AccountBinding(Base):
     """Maps (platform, user_id, game) -> bound UID, region, and Fernet-encrypted cookies."""
 
@@ -676,3 +695,106 @@ class KBImageStore:
             await session.delete(row)
             await session.commit()
             return True
+
+
+class PanelCacheStore:
+    """Persist and merge player character showcase data across refreshes (like Miao-Plugin)."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def merge_panel(self, panel: dict[str, Any]) -> dict[str, Any]:
+        """Merge newly fetched showcase characters with cached history and return merged panel."""
+        game = str(panel.get("game", "genshin"))
+        uid = str(panel.get("uid", ""))
+        if not uid:
+            return panel
+
+        profile = {
+            "nickname": panel.get("nickname", "Unknown"),
+            "level": panel.get("level", 0),
+            "world_level": panel.get("world_level", 0),
+            "signature": panel.get("signature", ""),
+            "abyss": panel.get("abyss", ""),
+            "source": panel.get("source", ""),
+            "fetched_at": panel.get("fetched_at", datetime.now(UTC).isoformat()),
+        }
+        incoming_chars = panel.get("characters") or []
+        updated_ids: list[str] = []
+
+        async with self._db.session_factory() as session:
+            stmt = select(PlayerPanelCache).where(
+                PlayerPanelCache.game == game,
+                PlayerPanelCache.uid == uid,
+            )
+            row = (await session.execute(stmt)).scalar_one_or_none()
+            existing_map: dict[str, dict[str, Any]] = {}
+            if row is not None:
+                try:
+                    loaded = json.loads(row.characters_json)
+                    if isinstance(loaded, dict):
+                        existing_map = loaded
+                except json.JSONDecodeError:
+                    existing_map = {}
+
+            for ch in incoming_chars:
+                cid = str(ch.get("id") or "")
+                if not cid:
+                    continue
+                updated_ids.append(cid)
+                existing_map[cid] = ch
+
+            chars_serialized = json.dumps(existing_map, ensure_ascii=False)
+            profile_serialized = json.dumps(profile, ensure_ascii=False)
+            now = datetime.now(UTC)
+
+            if row is None:
+                row = PlayerPanelCache(
+                    game=game,
+                    uid=uid,
+                    profile_json=profile_serialized,
+                    characters_json=chars_serialized,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.profile_json = profile_serialized
+                row.characters_json = chars_serialized
+                row.updated_at = now
+            await session.commit()
+
+        # Keep newly updated characters first, followed by previously cached ones
+        ordered_chars: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for cid in updated_ids:
+            if cid in existing_map and cid not in seen:
+                ordered_chars.append(existing_map[cid])
+                seen.add(cid)
+        for cid, ch in existing_map.items():
+            if cid not in seen:
+                ordered_chars.append(ch)
+                seen.add(cid)
+
+        merged = dict(panel)
+        merged["characters"] = ordered_chars
+        merged["updated_ids"] = updated_ids
+        return merged
+
+    async def get_cached_panel(self, game: str, uid: str) -> dict[str, Any] | None:
+        async with self._db.session_factory() as session:
+            stmt = select(PlayerPanelCache).where(
+                PlayerPanelCache.game == game,
+                PlayerPanelCache.uid == uid,
+            )
+            row = (await session.execute(stmt)).scalar_one_or_none()
+            if row is None:
+                return None
+            profile = json.loads(row.profile_json) if row.profile_json else {}
+            char_map = json.loads(row.characters_json) if row.characters_json else {}
+            return {
+                "game": game,
+                "uid": uid,
+                **profile,
+                "characters": list(char_map.values()),
+                "updated_ids": [],
+            }

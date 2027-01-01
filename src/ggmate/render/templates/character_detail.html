@@ -1,0 +1,919 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+{{ base_css }}
+
+#container {
+  width: 720px;
+  padding: 0 0 16px 0;
+  background:
+    radial-gradient(ellipse at 20% 12%, rgba(var(--accent-rgb), 0.48), transparent 52%),
+    radial-gradient(ellipse at 85% 28%, rgba(var(--accent-rgb), 0.24), transparent 50%),
+    linear-gradient(180deg, #16132b 0%, #0d1122 44%, #0b0f1d 100%);
+}
+
+/* ====== Top Hero Banner (Borderless Splash Art + Attributes) ====== */
+.hero {
+  position: relative;
+  min-height: 368px;
+  padding: 18px 20px 14px;
+  display: flex;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+/* Full-bleed splash art on the left, generously scaled and extending behind the translucent stats panel */
+.splash-layer {
+  position: absolute;
+  left: -86px;
+  top: -28px;
+  width: 600px;
+  height: 460px;
+  z-index: 1;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,1) 58%, rgba(0,0,0,0.8) 78%, rgba(0,0,0,0.22) 93%, rgba(0,0,0,0) 100%);
+  mask-image: linear-gradient(90deg, rgba(0,0,0,1) 58%, rgba(0,0,0,0.8) 78%, rgba(0,0,0,0.22) 93%, rgba(0,0,0,0) 100%);
+}
+
+.splash-layer img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  transform: scale(1.16);
+  transform-origin: 48% 34%;
+  filter: drop-shadow(0 8px 26px rgba(0, 0, 0, 0.55));
+}
+
+.hero-vignette {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(10,12,24,0.06) 0%, rgba(10,12,24,0.03) 68%, rgba(11,15,29,0.88) 100%);
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* Bottom-left constellation icons bar */
+.cons-overlay {
+  position: absolute;
+  left: 18px;
+  bottom: 14px;
+  z-index: 4;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+
+.cons-orb {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: rgba(15, 20, 36, 0.78);
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.cons-orb.unlocked {
+  border-color: rgba(var(--accent-rgb), 0.92);
+  background: radial-gradient(circle, rgba(var(--accent-rgb), 0.38), rgba(15, 20, 36, 0.85));
+  box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.55);
+}
+
+.cons-orb.locked {
+  opacity: 0.42;
+  filter: grayscale(0.75);
+}
+
+.cons-orb img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.cons-orb .cons-num {
+  font-size: 13px;
+  font-weight: 800;
+  color: #e2e8f0;
+}
+
+.cons-lock {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.36);
+}
+
+/* Right column: Character header + Talents + 8-row Attribute table */
+.hero-right {
+  position: relative;
+  z-index: 4;
+  width: 386px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.char-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.char-title-group {
+  text-align: right;
+  margin-left: auto;
+}
+
+.char-name {
+  font-size: 32px;
+  font-weight: 900;
+  font-style: italic;
+  line-height: 1.08;
+  letter-spacing: 0.5px;
+  text-shadow: 0 3px 14px rgba(0, 0, 0, 0.7);
+}
+
+.char-subline {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-sub);
+  font-weight: 600;
+}
+
+.cons-pill {
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.fetter-pill {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  background: rgba(244, 114, 182, 0.2);
+  color: #fbcfe8;
+  border: 1px solid rgba(244, 114, 182, 0.35);
+}
+
+/* Real Talent Skill Orbs */
+.talents-bar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 18px;
+  padding: 2px 4px 2px 0;
+}
+
+.talent-orb-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.talent-crown {
+  position: absolute;
+  top: -10px;
+  z-index: 3;
+  width: 18px;
+  height: 14px;
+}
+
+.talent-circle {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(var(--accent-rgb), 0.36), rgba(14, 18, 34, 0.88));
+  border: 2px solid rgba(var(--accent-rgb), 0.78);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.talent-circle img {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+}
+
+.talent-circle .t-fallback {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.talent-lv {
+  margin-top: -8px;
+  z-index: 2;
+  min-width: 28px;
+  text-align: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 900;
+  background: #141b2f;
+  border: 1.5px solid rgba(255, 255, 255, 0.24);
+  color: #f8fafc;
+}
+
+.talent-lv.boosted {
+  background: #0c4a6e;
+  border-color: #38bdf8;
+  color: #7dd3fc;
+}
+
+.talent-lv.crowned {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+/* 8-row Attribute Table */
+.attr-card {
+  background: rgba(11, 15, 30, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  padding: 8px 14px;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.attr-row {
+  display: grid;
+  grid-template-columns: 158px 1fr 78px;
+  align-items: center;
+  padding: 4.5px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.72);
+}
+
+.attr-row:last-child {
+  border-bottom: none;
+}
+
+.attr-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: #dbe4f3;
+  font-weight: 600;
+}
+
+.attr-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  opacity: 0.88;
+}
+
+.weight-tag {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(var(--accent-rgb), 0.24);
+  color: #f1f5f9;
+  border: 1px solid rgba(var(--accent-rgb), 0.4);
+}
+
+.attr-total {
+  text-align: right;
+  font-size: 16px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.attr-split {
+  text-align: right;
+  font-size: 10px;
+  line-height: 1.22;
+}
+
+.attr-base {
+  color: var(--text-sub);
+}
+
+.attr-bonus {
+  color: var(--green);
+  font-weight: 700;
+}
+
+.source-strip {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+/* ====== Content Body ====== */
+.body-wrap {
+  padding: 0 20px;
+}
+
+/* Artifact Total Score Summary Bar */
+.score-bar {
+  background: rgba(12, 16, 30, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 11px 15px;
+  display: grid;
+  grid-template-columns: 186px 1fr;
+  gap: 14px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.score-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-right: 12px;
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.score-metric {
+  display: flex;
+  flex-direction: column;
+}
+
+.score-k {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-bottom: 1px;
+}
+
+.score-v {
+  font-size: 27px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.score-grade {
+  font-size: 27px;
+  font-weight: 900;
+  font-style: italic;
+  line-height: 1;
+}
+
+.substat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px 10px;
+}
+
+.sub-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  padding: 2.5px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.sub-pill.muted {
+  opacity: 0.42;
+}
+
+.sub-roll {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--gold);
+  min-width: 24px;
+}
+
+.sub-pill.muted .sub-roll {
+  color: var(--text-muted);
+}
+
+.sub-name {
+  color: var(--text-sub);
+  margin-right: auto;
+  margin-left: 3px;
+}
+
+.sub-val {
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+/* ====== Weapon + 5 Artifacts Grid ====== */
+.equip-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.equip-card {
+  position: relative;
+  background: rgba(14, 19, 34, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow: hidden;
+  min-height: 176px;
+}
+
+/* Breakout artwork in top-right of each weapon/artifact card */
+.equip-art-bg {
+  position: absolute;
+  right: -6px;
+  top: -6px;
+  width: 78px;
+  height: 78px;
+  z-index: 1;
+  pointer-events: none;
+  -webkit-mask-image: radial-gradient(circle at 65% 35%, rgba(0,0,0,0.95) 38%, rgba(0,0,0,0) 82%);
+  mask-image: radial-gradient(circle at 65% 35%, rgba(0,0,0,0.95) 38%, rgba(0,0,0,0) 82%);
+}
+
+.equip-art-bg img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.equip-fg {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  height: 100%;
+}
+
+.equip-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #fff;
+  max-width: 152px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.equip-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.equip-score {
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.lv-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+}
+
+.refine-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  background: linear-gradient(135deg, rgba(246, 201, 99, 0.28), rgba(217, 119, 6, 0.35));
+  border: 1px solid rgba(246, 201, 99, 0.5);
+  color: var(--gold);
+}
+
+.weapon-stats-line {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--gold);
+  background: rgba(0, 0, 0, 0.32);
+  padding: 4px 7px;
+  border-radius: 6px;
+}
+
+.weapon-effect {
+  font-size: 10.5px;
+  line-height: 1.42;
+  color: var(--text-sub);
+  margin-top: 2px;
+}
+
+.set-badges {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+}
+
+.set-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(74, 222, 128, 0.14);
+  color: #86efac;
+  border: 1px solid rgba(74, 222, 128, 0.3);
+}
+
+.art-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 0 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 13px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.art-subs {
+  display: flex;
+  flex-direction: column;
+  gap: 3.5px;
+  margin-top: 2px;
+}
+
+.art-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+
+.art-sub-row.muted {
+  opacity: 0.42;
+}
+
+.sub-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.roll-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--gold);
+  min-width: 24px;
+  text-align: center;
+}
+
+.art-sub-row.muted .roll-badge {
+  color: var(--text-muted);
+}
+
+.arrows {
+  color: var(--gold);
+  font-weight: 900;
+  letter-spacing: -1px;
+}
+
+.sub-right {
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+/* ====== Damage Calculation Table (Miao-Plugin Style) ====== */
+.dmg-card {
+  margin-top: 12px;
+  background: rgba(12, 16, 30, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.dmg-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 9px 14px;
+  background: rgba(var(--accent-rgb), 0.16);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.dmg-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.dmg-hint {
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+.dmg-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.dmg-table th {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 7px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  text-align: left;
+}
+
+.dmg-table th.num,
+.dmg-table td.num {
+  text-align: right;
+  width: 138px;
+}
+
+.dmg-table td {
+  padding: 8px 14px;
+  font-size: 13px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+}
+
+.dmg-table tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.dmg-table tr:last-child td {
+  border-bottom: none;
+}
+
+.dmg-val-crit {
+  font-size: 15.5px;
+  font-weight: 900;
+  font-style: italic;
+  color: #fff;
+}
+
+.dmg-val-avg {
+  font-size: 15.5px;
+  font-weight: 900;
+  font-style: italic;
+  color: var(--gold);
+}
+
+.dmg-foot {
+  padding: 6px 14px;
+  background: rgba(0, 0, 0, 0.25);
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+</style>
+</head>
+<body>
+<div id="container" class="elem-{{ element }}">
+  <!-- Hero Banner -->
+  <div class="hero">
+    <div class="splash-layer">
+      <img src="{{ splash_uri }}" alt="{{ name }}" />
+    </div>
+    <div class="hero-vignette"></div>
+
+    <!-- 6 Real Constellation Orbs -->
+    <div class="cons-overlay">
+      {% for c in const_items %}
+      <div class="cons-orb {{ 'unlocked' if c.unlocked else 'locked' }}">
+        {% if c.uri %}
+        <img src="{{ c.uri }}" alt="C{{ c.index }}" />
+        {% else %}
+        <span class="cons-num">{{ c.index }}</span>
+        {% endif %}
+        {% if not c.unlocked %}
+        <div class="cons-lock">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="2.4">
+            <rect x="5" y="11" width="14" height="10" rx="2"/>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+          </svg>
+        </div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+
+    <!-- Right Info Column -->
+    <div class="hero-right">
+      <div class="char-header">
+        <div class="char-title-group">
+          <div class="char-name">{{ name }}</div>
+          <div class="char-subline">
+            <span>UID {{ uid }}</span>
+            <span>·</span>
+            <span>Lv.{{ level }}</span>
+            <span class="cons-pill cons-{{ constellation }}">{{ constellation }}{{ '魂' if game == 'hsr' else '命' }}</span>
+            {% if fetter %}
+            <span class="fetter-pill">好感 {{ fetter }}</span>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
+      {% if talents %}
+      <div class="talents-bar">
+        {% for t in talents %}
+        <div class="talent-orb-wrap">
+          {% if t.is_crowned %}
+          <svg class="talent-crown" viewBox="0 0 24 18" fill="#f6c963" stroke="#92400e" stroke-width="1.2">
+            <path d="M2 15L4 5l5 4 3-7 3 7 5-4 2 10H2z"/>
+          </svg>
+          {% endif %}
+          <div class="talent-circle">
+            {% if t.uri %}
+            <img src="{{ t.uri }}" alt="{{ t.label }}" />
+            {% else %}
+            <span class="t-fallback">{{ t.label }}</span>
+            {% endif %}
+          </div>
+          <div class="talent-lv {{ 'boosted' if t.bonus_level > 0 else ('crowned' if t.is_crowned else '') }}">{{ t.level }}</div>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <div class="attr-card">
+        {% for row in attr_rows %}
+        <div class="attr-row">
+          <div class="attr-label">
+            <svg class="attr-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{{ row.svg_path | safe }}</svg>
+            <span>{{ row.label }}</span>
+            {% if row.weight_pct %}
+            <span class="weight-tag">{{ row.weight_pct }}</span>
+            {% endif %}
+          </div>
+          <div class="attr-total">{{ row.total }}</div>
+          <div class="attr-split">
+            {% if row.base %}
+            <div class="attr-base">{{ row.base }}</div>
+            <div class="attr-bonus">{{ row.bonus }}</div>
+            {% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="source-strip">
+        <span>数据源: {{ source }}</span>
+        <span>{{ fetched_at }}</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Body -->
+  <div class="body-wrap">
+    {% if scoring %}
+    <div class="score-bar">
+      <div class="score-left">
+        <div class="score-metric">
+          <span class="score-k">圣遗物总分</span>
+          <span class="score-v">{{ scoring.total_score }}</span>
+        </div>
+        <div class="score-metric">
+          <span class="score-k">圣遗物评级</span>
+          <span class="score-grade grade-{{ scoring.total_grade }}">{{ scoring.total_grade }}</span>
+        </div>
+      </div>
+      <div class="substat-grid">
+        {% for s in scoring.substat_summary %}
+        <div class="sub-pill {{ 'muted' if not s.useful else '' }}">
+          <span class="sub-roll">{{ s.rolls }}</span>
+          <span class="sub-name">{{ s.label }}</span>
+          <span class="sub-val">+{{ '%.1f%%'|format(s.total_value) if s.is_percent else '%.0f'|format(s.total_value) }}</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="equip-grid">
+      {% if weapon %}
+      <div class="equip-card">
+        <div class="equip-art-bg">
+          <img src="{{ weapon.uri }}" alt="{{ weapon.name }}" />
+        </div>
+        <div class="equip-fg">
+          <div class="equip-title">{{ weapon.name }}</div>
+          <div class="equip-meta-row">
+            <span class="refine-pill">精{{ weapon.refinement }}</span>
+            <span class="lv-pill">Lv.{{ weapon.level }}</span>
+          </div>
+          <div class="weapon-stats-line">
+            <span>攻击 +{{ weapon.main_value }}</span>
+            {% if weapon.sub_label %}
+            <span>{{ weapon.sub_label }} +{{ weapon.sub_value }}{{ '%' if weapon.sub_is_percent else '' }}</span>
+            {% endif %}
+          </div>
+          {% if weapon.effect_summary %}
+          <div class="weapon-effect">{{ weapon.effect_summary }}</div>
+          {% endif %}
+          {% if set_bonuses %}
+          <div class="set-badges">
+            {% for sb in set_bonuses %}
+            <span class="set-badge">{{ sb }}</span>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      </div>
+      {% endif %}
+
+      {% for art in artifacts %}
+      <div class="equip-card">
+        <div class="equip-art-bg">
+          <img src="{{ art.uri }}" alt="{{ art.name }}" />
+        </div>
+        <div class="equip-fg">
+          <div class="equip-title">{{ art.name }}</div>
+          <div class="equip-meta-row">
+            <span class="equip-score grade-{{ art.grade }}">{{ art.score }}分 - {{ art.grade }}</span>
+            <span class="lv-pill">+{{ art.level }}</span>
+          </div>
+          <div class="art-main">
+            <span>{{ art.main_label }}</span>
+            <span>+{{ art.main_value }}{{ '%' if art.main_is_percent else '' }}</span>
+          </div>
+          <div class="art-subs">
+            {% for sub in art.substats %}
+            <div class="art-sub-row {{ 'muted' if not sub.useful else '' }}">
+              <div class="sub-left">
+                <span class="roll-badge">{{ sub.rolls }}</span>
+                <span>{{ sub.label }}</span>
+                {% if sub.arrows %}<span class="arrows">{{ sub.arrows }}</span>{% endif %}
+              </div>
+              <span class="sub-right">+{{ '%.1f%%'|format(sub.value) if sub.is_percent else '%.0f'|format(sub.value) }}</span>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+
+    {% if damage and damage.rows %}
+    <div class="dmg-card">
+      <div class="dmg-head">
+        <span class="dmg-title">伤害计算</span>
+        <span class="dmg-hint">发送 #圣遗物 {{ name }} 查看逐条副词条拆解与优化建议</span>
+      </div>
+      <table class="dmg-table">
+        <thead>
+          <tr>
+            <th>伤害类型</th>
+            <th class="num">暴击伤害</th>
+            <th class="num">期望伤害</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in damage.rows %}
+          <tr>
+            <td>{{ r.title }}</td>
+            <td class="num"><span class="dmg-val-crit">{{ '-' if r.is_non_crit else r.crit_dmg }}</span></td>
+            <td class="num"><span class="dmg-val-avg">{{ r.avg_dmg }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <div class="dmg-foot">
+        <span>目标为 {{ damage.enemy_lv }} 级遗迹守卫（10%全抗 · 自动计入套装与常见专武效果）</span>
+        <span>计算模型：{{ damage.rule_label }}</span>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="footer">
+      <span>Created by <strong>GGMate v3</strong> · 面板评分与乘区计算仅供参考</span>
+      <span>UID {{ uid }} · {{ source }}</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>

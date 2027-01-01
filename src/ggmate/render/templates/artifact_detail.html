@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+{{ base_css }}
+
+#container {
+  width: 720px;
+  padding: 18px 20px 14px;
+  background:
+    radial-gradient(ellipse at 14% 0%, rgba(var(--accent-rgb), 0.36), transparent 52%),
+    radial-gradient(ellipse at 86% 20%, rgba(246, 201, 99, 0.14), transparent 46%),
+    linear-gradient(180deg, #121629 0%, #0b101d 100%);
+}
+
+.top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: rgba(13, 19, 34, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  margin-bottom: 12px;
+}
+
+.char-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.char-avatar {
+  width: 60px;
+  height: 60px;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+}
+
+.char-title {
+  font-size: 22px;
+  font-weight: 900;
+  font-style: italic;
+}
+
+.char-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--text-sub);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.score-summary {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+
+.sum-item {
+  text-align: right;
+}
+
+.sum-k {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.sum-v {
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1.05;
+}
+
+.sum-v.grade {
+  font-style: italic;
+}
+
+/* Set Effects + Advice Banner */
+.info-strip {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.info-box {
+  background: rgba(13, 19, 34, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 11px;
+  padding: 9px 12px;
+}
+
+.info-box-title {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--gold);
+  margin-bottom: 5px;
+}
+
+.set-line {
+  font-size: 11.5px;
+  color: var(--text-main);
+  line-height: 1.45;
+}
+
+.set-line span {
+  color: var(--green);
+  font-weight: 700;
+}
+
+.advice-line {
+  font-size: 11.5px;
+  color: var(--text-sub);
+  line-height: 1.45;
+}
+
+/* 5-Piece Detailed Breakdown List */
+.piece-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.piece-row {
+  background: rgba(13, 19, 34, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: grid;
+  grid-template-columns: 206px 1fr;
+  gap: 14px;
+  align-items: center;
+}
+
+.piece-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  padding-right: 10px;
+}
+
+.piece-icon-box {
+  width: 54px;
+  height: 54px;
+  border-radius: 10px;
+  padding: 4px;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.piece-icon-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.piece-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.piece-slot {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.piece-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.piece-main {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--gold);
+}
+
+.piece-score-line {
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.sub-table {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px 12px;
+}
+
+.sub-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 11.5px;
+}
+
+.sub-item.useful {
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.35);
+}
+
+.sub-item.muted {
+  opacity: 0.45;
+}
+
+.sub-l {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sub-roll-pill {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.38);
+  color: var(--gold);
+}
+
+.sub-r {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sub-val {
+  font-weight: 800;
+  color: #fff;
+}
+
+.sub-pts {
+  font-size: 10px;
+  color: var(--green);
+  font-weight: 700;
+  min-width: 34px;
+  text-align: right;
+}
+
+.sub-item.muted .sub-pts {
+  color: var(--text-muted);
+}
+</style>
+</head>
+<body>
+<div id="container" class="elem-{{ element }}">
+  <div class="top-bar">
+    <div class="char-box">
+      <img class="char-avatar rarity-{{ rarity }}" src="{{ avatar_uri }}" alt="{{ name }}" />
+      <div>
+        <div class="char-title">{{ name }} · 圣遗物深度评分</div>
+        <div class="char-sub">
+          <span>UID {{ uid }}</span>
+          <span>·</span>
+          <span>Lv.{{ level }}</span>
+          <span>·</span>
+          <span>有效总词条 {{ effective_rolls }} 条</span>
+        </div>
+      </div>
+    </div>
+    <div class="score-summary">
+      <div class="sum-item">
+        <div class="sum-k">圣遗物总分</div>
+        <div class="sum-v">{{ scoring.total_score }}</div>
+      </div>
+      <div class="sum-item">
+        <div class="sum-k">综合评级</div>
+        <div class="sum-v grade grade-{{ scoring.total_grade }}">{{ scoring.total_grade }}</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="info-strip">
+    <div class="info-box">
+      <div class="info-box-title">激活套装效果</div>
+      {% if set_bonuses_detail %}
+        {% for sb in set_bonuses_detail %}
+        <div class="set-line"><span>{{ sb.name }}({{ sb.count }}件)</span>{% if sb.effect %} · {{ sb.effect }}{% endif %}</div>
+        {% endfor %}
+      {% else %}
+        <div class="advice-line">当前未激活 2/4 件套效果（散件搭配）</div>
+      {% endif %}
+    </div>
+    <div class="info-box">
+      <div class="info-box-title">词条与替换建议</div>
+      <div class="advice-line">{{ advice }}</div>
+    </div>
+  </div>
+
+  <div class="piece-list">
+    {% for art in artifacts %}
+    <div class="piece-row">
+      <div class="piece-left">
+        <div class="piece-icon-box rarity-{{ art.rarity }}">
+          <img src="{{ art.uri }}" alt="{{ art.name }}" />
+        </div>
+        <div class="piece-meta">
+          <span class="piece-slot">{{ art.slot_label }} · +{{ art.level }}{% if art.set_name %} · {{ art.set_name }}{% endif %}</span>
+          <span class="piece-name">{{ art.name }}</span>
+          <span class="piece-main">{{ art.main_label }} +{{ art.main_value }}{{ '%' if art.main_is_percent else '' }}</span>
+          <span class="piece-score-line grade-{{ art.grade }}">{{ art.score }}分 ({{ art.grade }})</span>
+        </div>
+      </div>
+
+      <div class="sub-table">
+        {% for sub in art.substats %}
+        <div class="sub-item {{ 'useful' if sub.useful else 'muted' }}">
+          <div class="sub-l">
+            <span class="sub-roll-pill">{{ sub.rolls }}词</span>
+            <span>{{ sub.label }}</span>
+          </div>
+          <div class="sub-r">
+            <span class="sub-val">+{{ '%.1f%%'|format(sub.value) if sub.is_percent else '%.0f'|format(sub.value) }}</span>
+            <span class="sub-pts">{{ '+%.1f'|format(sub.score) }}分</span>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="footer">
+    <span>Created by <strong>GGMate v3</strong> · 按角色有效词条权重逐条拆解</span>
+    <span>发送 #面板 {{ name }} 查看完整面板与伤害计算</span>
+  </div>
+</div>
+</body>
+</html>

@@ -105,6 +105,15 @@ scheduler:
 push_api:
   enabled: true
 
+render:
+  enabled: true
+  assets_dir: "./data/render_assets"
+  meta_dir: "./data/meta"
+  device_scale_factor: 2.0
+  max_concurrency: 2
+  idle_timeout_seconds: 300
+  timeout_ms: 15000
+
 plugins:
   enabled:
     - "system"
@@ -113,4 +122,6 @@ plugins:
     - "hoyo_checkin"
   hoyo_query:
     enka_base_url: "https://enka.network"
+    enka_fallback_urls:
+      - "https://profile.microgg.cn"
     cache_ttl_seconds: 180

@@ -27,8 +27,15 @@ from ggmate.core.group_chat import GroupChatManager, GroupChatPlugin
 from ggmate.core.guard import Guard
 from ggmate.core.plugin_sdk import PluginRegistry
 from ggmate.core.router import HybridRouter
-from ggmate.core.storage import AccountStore, Database, KBDocumentStore, KBImageStore
+from ggmate.core.storage import (
+    AccountStore,
+    Database,
+    KBDocumentStore,
+    KBImageStore,
+    PanelCacheStore,
+)
 from ggmate.plugins.hoyo_checkin.plugin import HoyoCheckinPlugin
+from ggmate.render.engine import CardRenderer
 from ggmate.scheduler.engine import ReminderRecord, SchedulerEngine, SchedulerPlugin  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -41,6 +48,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Core storage & guard
     db = Database(cfg.storage.database_url)
     account_store = AccountStore(db, cfg.storage.secret_key)
+    panel_cache = PanelCacheStore(db)
+    card_renderer = CardRenderer(
+        enabled=cfg.render.enabled,
+        assets_dir=cfg.render.assets_dir,
+        device_scale_factor=cfg.render.device_scale_factor,
+        max_concurrency=cfg.render.max_concurrency,
+        idle_timeout_seconds=cfg.render.idle_timeout_seconds,
+        timeout_ms=cfg.render.timeout_ms,
+    )
     guard = Guard(cfg.guard)
 
     # Plugin registry & built-in Genshin/HSR plugins
@@ -49,6 +65,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "settings": cfg,
             "db": db,
             "account_store": account_store,
+            "panel_cache": panel_cache,
+            "card_renderer": card_renderer,
         }
     )
     registry.load_builtin_plugins(cfg.plugins.enabled)
@@ -178,6 +196,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if cfg.scheduler.enabled:
                 await scheduler_engine.stop()
             await bus.stop_adapters()
+            await card_renderer.aclose()
             await multimodal.aclose()
             if llm_client is not None:
                 await llm_client.aclose()
@@ -190,6 +209,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = cfg
     app.state.db = db
     app.state.account_store = account_store
+    app.state.panel_cache = panel_cache
+    app.state.card_renderer = card_renderer
     app.state.guard = guard
     app.state.registry = registry
     app.state.router = router

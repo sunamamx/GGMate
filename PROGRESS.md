@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **63 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、RAG 分域分类过滤与叙事长切块、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **73 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、RAG 分域分类过滤与叙事长切块、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片与原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -68,6 +68,14 @@
   - 为 `BaseVectorStore` / `InMemoryVectorStore` / `ChromaVectorStore` / `PgVectorStore` / `MilvusVectorStore`（支持 `hybrid_search` 与 `search` 动态标量 `expr` 过滤）和 `KnowledgeBase.search` 新增 `scope`（`gameplay` / `lore` / `all`）与 `game` 过滤，隔离攻略数值与世界观/书籍考据，防止跨领域召回污染；`kb_search` 工具支持按意图自动路由，并对 `lore_analysis` 自动标注 `[社区考据/非官方实锤]`。
   - 为叙事类文档（`book` / `story` / `lore` / `lore_analysis`）启用自适应长切块（`chunk_size >= 850`、`overlap >= 100`）；更新 `scripts/ingest_kb.py` 目录映射。
   - 新增 `scripts/fetch_genshin_lore.py`，支持零认证批量抓取原神全量游戏内书籍（Yatta API，625 本）、角色故事（140 角色）、武器故事（282 把）、圣遗物 5 件套故事（65 套）及 BWIKI 北陆图书馆世界观/编年史词条；新增 `scripts/fetch_miyoushe_lore.py`，支持从米游社 `#考据` 话题、原学关键词与指定作者 UID 抓取社区考据帖（含热度/时效/字数/非考据标题四道过滤与 Quill Delta 转 Markdown），以 `category: lore_analysis` 独立入库；新增 `tests/test_rag_scope.py`（5 条用例）。
+
+- **高可读性角色面板图与活动日历渲染体系（待提交部署）**：
+  - 借鉴 `TRSS-Yunzai` / `Miao-Plugin`（MIT 协议）核心架构，新增纯 Python `Jinja2 + Playwright Chromium` 渲染引擎 `src/ggmate/render/engine.py`（懒加载单例浏览器、`device_scale_factor=2` Retina 高清截图、`asyncio.Semaphore` 并发保护、本地磁盘 + 内联 base64 `AssetCache` 避免 `about:blank` 跨域拦截与外网阻塞、离线 SVG 占位兜底），并接入 `src/ggmate/main.py` 生命周期关闭清理与 `pyproject.toml` `[render]` 可选依赖。
+  - 新增 `src/ggmate/plugins/hoyo_query/metadata.py`（覆盖原神 1.0–7.x 全量 110+ 角色 ID/中文名/元素/别称/生日/天赋书星期表，并支持在线同步 Enka `characters.json` / `loc.json` 落盘，彻底消除“未识别”角色）、`scoring.py`（确定性圣遗物有效词条权重评分与 `C~MAX` 评级、有效高亮/无效压灰与强化档位箭头）与 `calendar.py`（米游社官方公告 API + 本地深渊/剧诗/生日/今日天赋书推算）。
+  - 在 `src/ggmate/core/storage.py` 新增 `player_panel_cache` 表与 `PanelCacheStore`，按 `(game, uid)` 持久化合并历史查过的展柜角色并标记本次刷新角色；在 `EnkaGenshinClient` 补全白值/绿字、命座、天赋、武器、5 件圣遗物完整解析并支持国内镜像源（`enka_fallback_urls`）自动切换。
+  - 落地 **5 套高精高信息密度卡片模板**（`panel_list.html` `#面板`/`#角色面板`/`#面板列表` 紧凑 3 列高信息卡片、`character_detail.html` `#面板 <角色名>` 大立绘+半透明毛玻璃属性卡+真命座/天赋图标+伤害表、`calendar.html` `#日历` 13 天甘特图+官方活动横幅+星级头像天赋书矩阵、`artifact_detail.html` `#圣遗物` 5 件套深度副词条拆解与替换建议、`realtime_note.html` `#体力`/`#note` 树脂进度条+每日/周本/洞天/参量质变仪/派遣状态），升级 `query_player_panel` 与 `query_realtime_note` 自动通过 `_outbound_images` 附带高清卡片图并禁止 LLM 输出炸版 Markdown 表格。
+  - 新增**原神全角色（1.0–7.x）精准伤害计算引擎** `src/ggmate/plugins/hoyo_query/damage.py` 与声明式全角色模型库 `damage_specs.py`：完整实现传统直伤/增幅/激化/剧变、**6.x 挪德卡莱月曜反应**（月感电/月绽放/月结晶，`6*EM/(EM+2000)`、无视防御与常规元素伤杯、可暴击）、**7.x 至冬星曜反应**（星超导/星扩散，极星辉域动态层数系数、双暴与擢升区）、Lv.91–100 等级曲线、治疗/护盾/拐力数值（含班尼特白字加攻、申鹤冰翎、云堇旗阵）与 37 套圣遗物/主流专武自动加成，**100% 覆盖全部 118 个内置角色**。
+  - 客观审查与回归修复：修复 3 命天赋 `+3` 归属（优先 Enka `SkillOrder`+`ProudMap`，离线按 `C3_TALENT_SLOT` 精确区分 A/E/Q）、补齐 37 套 1.0–7.x 离线圣遗物表与 6.x 四星角色星级、清理未验证的 `UI_Talent_C_*` 死链、补解析 Enka 治疗加成（`fightPropMap["26"]`）与角色别名归一化；`tests/test_panel_render.py` 共 9 条用例全通过，并通过 5 张真实 Chromium 2× Retina 渲染图肉眼视觉核验。
 
 ---
 

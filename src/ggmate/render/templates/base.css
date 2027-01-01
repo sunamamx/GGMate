@@ -1,0 +1,126 @@
+/* GGMate v3 High-Readability Visual Card Design System (2x Retina) */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+:root {
+  --bg-deep: #0b101d;
+  --bg-card: rgba(15, 22, 38, 0.78);
+  --bg-card-strong: rgba(11, 17, 30, 0.88);
+  --bg-panel: rgba(255, 255, 255, 0.055);
+  --border-subtle: rgba(255, 255, 255, 0.11);
+  --border-bright: rgba(255, 255, 255, 0.22);
+  --text-main: #f3f6fc;
+  --text-sub: #b2c0d6;
+  --text-muted: #76859f;
+  --gold: #f6c963;
+  --green: #4ade80;
+  --cyan: #38bdf8;
+  --red: #f87171;
+  --accent: #a78bfa;
+  --accent-rgb: 167, 139, 250;
+}
+
+html,
+body {
+  background: var(--bg-deep);
+  color: var(--text-main);
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+
+#container {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 12% 0%, rgba(var(--accent-rgb), 0.34), transparent 52%),
+    radial-gradient(ellipse at 88% 15%, rgba(56, 189, 248, 0.16), transparent 46%),
+    radial-gradient(ellipse at 50% 100%, rgba(var(--accent-rgb), 0.18), transparent 56%),
+    linear-gradient(180deg, #101627 0%, #0b101d 50%, #0e1424 100%);
+}
+
+/* Element accent palettes + rich thematic atmosphere */
+.elem-Pyro, .elem-Fire { --accent: #ff6b4a; --accent-rgb: 255, 107, 74; }
+.elem-Hydro { --accent: #38bdf8; --accent-rgb: 56, 189, 248; }
+.elem-Anemo, .elem-Wind { --accent: #34d399; --accent-rgb: 52, 211, 153; }
+.elem-Electro, .elem-Lightning { --accent: #c084fc; --accent-rgb: 192, 132, 252; }
+.elem-Dendro { --accent: #84cc16; --accent-rgb: 132, 204, 22; }
+.elem-Cryo, .elem-Ice { --accent: #67e8f9; --accent-rgb: 103, 232, 249; }
+.elem-Geo { --accent: #facc15; --accent-rgb: 250, 204, 21; }
+.elem-Quantum { --accent: #818cf8; --accent-rgb: 129, 140, 248; }
+.elem-Imaginary { --accent: #fbbf24; --accent-rgb: 251, 191, 36; }
+.elem-Physical { --accent: #cbd5e1; --accent-rgb: 203, 213, 225; }
+.elem-Default { --accent: #60a5fa; --accent-rgb: 96, 165, 250; }
+
+/* Authentic Genshin Rarity Gradients */
+.rarity-5 {
+  background: linear-gradient(155deg, #986327 0%, #c88b3a 52%, #e0aa53 100%);
+  border-color: rgba(250, 210, 120, 0.55) !important;
+}
+.rarity-4 {
+  background: linear-gradient(155deg, #56417e 0%, #7c5dab 55%, #9b7cc9 100%);
+  border-color: rgba(196, 165, 245, 0.48) !important;
+}
+.rarity-3 {
+  background: linear-gradient(155deg, #32547a 0%, #4b7fb0 100%);
+  border-color: rgba(125, 190, 245, 0.45) !important;
+}
+
+/* Element pill dot colors */
+.dot-Pyro, .dot-Fire { background: #ff6b4a; }
+.dot-Hydro { background: #38bdf8; }
+.dot-Anemo, .dot-Wind { background: #34d399; }
+.dot-Electro, .dot-Lightning { background: #c084fc; }
+.dot-Dendro { background: #84cc16; }
+.dot-Cryo, .dot-Ice { background: #67e8f9; }
+.dot-Geo { background: #facc15; }
+.dot-Quantum { background: #818cf8; }
+.dot-Imaginary { background: #fbbf24; }
+.dot-Physical { background: #cbd5e1; }
+.dot-Default { background: #60a5fa; }
+
+/* Artifact grade colors */
+.grade-MAX { color: #ff5b84; text-shadow: 0 0 12px rgba(255, 91, 132, 0.5); }
+.grade-ACE { color: #ff9d3b; text-shadow: 0 0 12px rgba(255, 157, 59, 0.45); }
+.grade-SSS { color: #fbbf24; text-shadow: 0 0 10px rgba(251, 191, 36, 0.4); }
+.grade-SS  { color: #c084fc; }
+.grade-S   { color: #60a5fa; }
+.grade-A   { color: #34d399; }
+.grade-B   { color: #94a3b8; }
+.grade-C   { color: #64748b; }
+
+.grade-badge {
+  display: inline-block;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.4px;
+}
+
+/* Constellation badge colors */
+.cons-0 { background: rgba(100, 116, 139, 0.9); color: #f8fafc; }
+.cons-1 { background: #0e7490; color: #f0fdfa; }
+.cons-2 { background: #15803d; color: #f0fdf4; }
+.cons-3 { background: #6d28d9; color: #f5f3ff; }
+.cons-4 { background: #a21caf; color: #fdf4ff; }
+.cons-5 { background: #c2410c; color: #fff7ed; }
+.cons-6 { background: linear-gradient(135deg, #dc2626, #f59e0b); color: #fff; }
+
+.footer {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.footer strong {
+  color: var(--text-sub);
+  font-weight: 600;
+}

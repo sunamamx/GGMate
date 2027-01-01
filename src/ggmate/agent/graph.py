@@ -33,7 +33,10 @@ DEFAULT_SYSTEM_PROMPT = (
     "daily check-in, knowledge lookup, build cards/infographics, or reminders, invoke the "
     "appropriate tool rather than guessing numbers. When answering character build or team "
     "comp questions, you may also call kb_find_image to attach a saved infographic card if "
-    "available. Never invent damage numbers or user cookies. Reply in the same language "
+    "available. When query_player_panel returns with an attached panel card image, do NOT "
+    "output raw Markdown tables (chat apps like WeChat/QQ do not render them); instead give "
+    "2-4 concise, insightful sentences highlighting strengths or upgrade priorities. Never "
+    "invent damage numbers, character names, or user cookies. Reply in the same language "
     "the user uses."
 )
 

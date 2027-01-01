@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+{{ base_css }}
+
+#container {
+  width: 780px;
+  padding: 18px 20px 14px;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(56, 189, 248, 0.24), transparent 54%),
+    radial-gradient(ellipse at 10% 80%, rgba(129, 140, 248, 0.16), transparent 50%),
+    linear-gradient(180deg, #0f172a 0%, #090e1a 100%);
+}
+
+.cal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.cal-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.cal-title {
+  font-size: 24px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.4px;
+}
+
+.cal-sub {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.now-pill {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(246, 201, 99, 0.16);
+  border: 1px solid rgba(246, 201, 99, 0.48);
+  color: var(--gold);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+/* ====== Timeline Board ====== */
+.timeline-board {
+  background: rgba(11, 16, 30, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  overflow: hidden;
+  position: relative;
+}
+
+.month-row {
+  display: grid;
+  grid-template-columns: repeat(13, 1fr);
+  background: rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.month-cell {
+  text-align: center;
+  padding: 5px 0;
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.month-cell:last-child {
+  border-right: none;
+}
+
+.day-row {
+  display: grid;
+  grid-template-columns: repeat(13, 1fr);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.day-cell {
+  text-align: center;
+  padding: 6px 2px;
+  border-right: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.day-cell:last-child {
+  border-right: none;
+}
+
+.day-cell.today {
+  background: linear-gradient(180deg, rgba(246, 201, 99, 0.34), rgba(246, 201, 99, 0.12));
+}
+
+.day-num {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.day-cell.today .day-num {
+  color: var(--gold);
+}
+
+.day-wk {
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+/* Birthday Strip */
+.bday-row {
+  display: grid;
+  grid-template-columns: repeat(13, 1fr);
+  min-height: 54px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.bday-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 1px;
+  border-right: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.bday-cell.today {
+  background: rgba(246, 201, 99, 0.08);
+}
+
+.bday-card {
+  width: 38px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  background: rgba(15, 23, 42, 0.9);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.bday-card img {
+  width: 38px;
+  height: 36px;
+  object-fit: cover;
+  display: block;
+}
+
+.bday-name {
+  width: 100%;
+  font-size: 8.5px;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.72);
+  text-align: center;
+  padding: 1px 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* Gantt Bars Area */
+.gantt-wrap {
+  position: relative;
+  padding: 9px 0 11px;
+}
+
+.gantt-bg-grid {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(13, 1fr);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.gantt-bg-col {
+  border-right: 1px solid rgba(255, 255, 255, 0.045);
+}
+
+.gantt-bg-col.today {
+  background: rgba(246, 201, 99, 0.09);
+}
+
+/* Today vertical line sits BELOW text bars so it never obscures labels */
+.now-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: linear-gradient(180deg, rgba(246, 201, 99, 0.95), rgba(246, 201, 99, 0.35));
+  z-index: 2;
+  pointer-events: none;
+}
+
+.bar-row {
+  position: relative;
+  height: 40px;
+  margin-bottom: 6px;
+  z-index: 3;
+}
+
+.bar-row:last-child {
+  margin-bottom: 0;
+}
+
+.bar-item {
+  position: absolute;
+  top: 0;
+  height: 40px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+}
+
+.bar-abyss {
+  background: linear-gradient(90deg, #312e81 0%, #4c1d95 55%, #5b21b6 100%);
+  border-color: rgba(196, 181, 253, 0.38);
+}
+
+.bar-gacha {
+  background: linear-gradient(90deg, #1e3a5f 0%, #1d4ed8 55%, #0284c7 100%);
+  border-color: rgba(125, 211, 252, 0.42);
+}
+
+.bar-event {
+  background: linear-gradient(90deg, #27273a 0%, #433863 55%, #7c2d12 100%);
+  border-color: rgba(253, 186, 116, 0.38);
+}
+
+/* Official banner image overlay on right side of bar with smooth fade */
+.bar-banner-bg {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 62%;
+  background-size: cover;
+  background-position: center right;
+  z-index: 1;
+  -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.65) 38%, rgba(0,0,0,0.95) 100%);
+  mask-image: linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.65) 38%, rgba(0,0,0,0.95) 100%);
+}
+
+.bar-icon {
+  position: relative;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--gold);
+}
+
+.bar-content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+
+.bar-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bar-time {
+  font-size: 10px;
+  color: rgba(241, 245, 249, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ====== Talent Books Matrix (Miao-Plugin Style Dense Rarity Cards) ====== */
+.talent-section {
+  margin-top: 14px;
+  background: rgba(11, 16, 30, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  padding: 12px 14px 14px;
+}
+
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.section-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.section-tip {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.talent-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.talent-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tg-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 3px;
+  border-bottom: 2px solid var(--tg-color, #38bdf8);
+}
+
+.tg-book-icon {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.tg-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #f1f5f9;
+}
+
+.tg-chars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tg-card {
+  position: relative;
+  width: 54px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: #141c2f;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.tg-portrait {
+  position: relative;
+  width: 54px;
+  height: 52px;
+  overflow: hidden;
+}
+
+.tg-portrait img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.tg-elem-dot {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid #0b101d;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+.tg-name {
+  width: 100%;
+  padding: 2px 1px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+  text-align: center;
+  background: rgba(11, 16, 29, 0.92);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+</style>
+</head>
+<body>
+<div id="container">
+  <div class="cal-header">
+    <div class="cal-title-wrap">
+      <div class="cal-title">#原神活动日历</div>
+      <div class="cal-sub">{{ '周日全天赋素材开放' if is_sunday else '13日活动排期 · 今日天赋素材' }}</div>
+    </div>
+    <div class="now-pill">{{ now_str }} · {{ weekday_str }}</div>
+  </div>
+
+  <div class="timeline-board">
+    <div class="month-row">
+      {% for m in month_spans %}
+      <div class="month-cell" style="grid-column: span {{ m.span }};">{{ m.label }}</div>
+      {% endfor %}
+    </div>
+
+    <div class="day-row">
+      {% for d in days %}
+      <div class="day-cell {{ 'today' if d.is_today else '' }}">
+        <div class="day-num">{{ d.day_label }}</div>
+        <div class="day-wk">{{ d.weekday }}</div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="bday-row">
+      {% for d in days %}
+      <div class="bday-cell {{ 'today' if d.is_today else '' }}">
+        {% for b in d.birthdays %}
+        <div class="bday-card">
+          <img class="rarity-{{ b.rarity }}" src="{{ b.avatar_uri }}" alt="{{ b.name }}" />
+          <span class="bday-name">{{ b.name }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="gantt-wrap">
+      <div class="gantt-bg-grid">
+        {% for d in days %}
+        <div class="gantt-bg-col {{ 'today' if d.is_today else '' }}"></div>
+        {% endfor %}
+      </div>
+      <div class="now-line" style="left: {{ now_pct }}%;"></div>
+
+      {% for bar in bars %}
+      <div class="bar-row">
+        <div class="bar-item bar-{{ bar.category }}" style="left: {{ bar.left_pct }}%; width: {{ bar.width_pct }}%;">
+          {% if bar.banner_uri %}
+          <div class="bar-banner-bg" style="background-image: url('{{ bar.banner_uri }}');"></div>
+          {% endif %}
+          <div class="bar-icon">
+            {% if bar.category == 'abyss' %}✦{% elif bar.category == 'gacha' %}★{% else %}◆{% endif %}
+          </div>
+          <div class="bar-content">
+            <div class="bar-title">{{ bar.title }}</div>
+            <div class="bar-time">{{ bar.time_range }}（{{ bar.status }}）</div>
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if talent_groups %}
+  <div class="talent-section">
+    <div class="section-head">
+      <span class="section-title">今日可刷天赋素材角色</span>
+      <span class="section-tip">金底五星 · 紫底四星 · 右下角为元素属性</span>
+    </div>
+    <div class="talent-groups">
+      {% for grp in talent_groups %}
+      <div class="talent-group">
+        <div class="tg-header" style="--tg-color: {{ grp.color }};">
+          {% if grp.book_uri %}
+          <img class="tg-book-icon" src="{{ grp.book_uri }}" alt="{{ grp.book }}" />
+          {% endif %}
+          <span class="tg-title">{{ grp.region }} · {{ grp.book }}</span>
+        </div>
+        <div class="tg-chars">
+          {% for c in grp.characters %}
+          <div class="tg-card">
+            <div class="tg-portrait rarity-{{ c.rarity }}">
+              <img src="{{ c.avatar_uri }}" alt="{{ c.name }}" />
+              <span class="tg-elem-dot dot-{{ c.element }}"></span>
+            </div>
+            <span class="tg-name">{{ c.name }}</span>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="footer">
+    <span>Created by <strong>GGMate v3</strong> · 官方公告 + 本地周期推算</span>
+    <span>发送 #面板 查看角色练度 · #体力 查看实时树脂</span>
+  </div>
+</div>
+</body>
+</html>

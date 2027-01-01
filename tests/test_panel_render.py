@@ -189,7 +189,11 @@ def test_metadata_resolves_previously_unknown_ids_and_aliases(tmp_path: Path) ->
     assert store.get_character("10000022").name == "温迪"  # type: ignore[union-attr]
     assert store.get_character("10000060").name == "夜兰"  # type: ignore[union-attr]
     assert store.get_character("10000125").name == "少女"  # type: ignore[union-attr]
-    assert store.get_character("10000149").name == "米提亚"  # type: ignore[union-attr]
+    assert store.get_character("10000149").name == "安娜丝塔夏"  # type: ignore[union-attr]
+    assert store.get_character("10000149").element == "Cryo"  # type: ignore[union-attr]
+    assert store.get_character("10000149").icon == "UI_AvatarIcon_Anastasya"  # type: ignore[union-attr]
+    assert store.get_character("10000137").name == "米提亚"  # type: ignore[union-attr]
+    assert store.resolve_character_name("安娜斯塔夏").id == "10000149"  # type: ignore[union-attr]
 
     assert store.resolve_character_name("雷神").id == "10000052"  # type: ignore[union-attr]
     assert store.resolve_character_name("夜天后").id == "10000060"  # type: ignore[union-attr]
@@ -412,11 +416,12 @@ async def test_plugin_commands_and_tool_attach_outbound_images(tmp_path: Path) -
         assert isinstance(out, OutboundMessage)
         assert any(s.type == "image" and s.base64_data for s in out.segments)
 
-        # 2. `#面板 雷神` renders single-character detail card
+        # 2. `#面板 雷神` renders single-character detail card (image-only)
         out_detail = await plugin.cmd_uid(event, "雷神", ctx)
         assert isinstance(out_detail, OutboundMessage)
-        assert any(s.type == "image" and s.base64_data for s in out_detail.segments)
-        assert "雷电将军" in out_detail.text
+        assert len(out_detail.segments) == 1
+        assert out_detail.segments[0].type == "image" and out_detail.segments[0].base64_data
+        assert out_detail.text == ""
 
         # 3. Agent tool attaches `_outbound_images` and `render_note`
         tool_res = await plugin.tool_query_player_panel(

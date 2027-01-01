@@ -57,10 +57,18 @@ def command(
 ) -> Callable[[CommandHandler], CommandHandler]:
     """Register a fast-path command handler on a BasePlugin method."""
     alias_tuple = tuple(aliases)
-    all_names = [pattern, *alias_tuple]
-    # Match exact command word at start of stripped text, capturing remaining args
-    escaped = "|".join(re.escape(n) for n in all_names)
-    compiled = re.compile(rf"^(?:{escaped})(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+    # Sort longer names first so e.g. '面板列表' matches before '面板'
+    all_names = sorted([pattern, *alias_tuple], key=len, reverse=True)
+    # CJK-ending commands allow optional whitespace before args (e.g. '#面板104724563', '#面板钟离').
+    # ASCII-ending commands require whitespace or a digit boundary (e.g. '#uid104724563', not '#helper').
+    cjk_names = [re.escape(n) for n in all_names if n and ord(n[-1]) > 0x7F]
+    ascii_names = [re.escape(n) for n in all_names if n and ord(n[-1]) <= 0x7F]
+    branches: list[str] = []
+    if cjk_names:
+        branches.append(rf"(?:{'|'.join(cjk_names)})\s*")
+    if ascii_names:
+        branches.append(rf"(?:{'|'.join(ascii_names)})(?:\s+|(?=\d)|$)")
+    compiled = re.compile(rf"^(?:{'|'.join(branches)})(.*)$", re.IGNORECASE | re.DOTALL)
 
     def decorator(fn: CommandHandler) -> CommandHandler:
         fn._ggmate_command = CommandSpec(  # type: ignore[attr-defined]

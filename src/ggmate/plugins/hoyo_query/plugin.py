@@ -746,16 +746,8 @@ class HoyoQueryPlugin(BasePlugin):
         if not panel.get("characters"):
             return _format_panel_summary(panel)
 
-        b64_png, matched_char = await self._try_render_panel_image(panel, char_query)
+        b64_png, _matched_char = await self._try_render_panel_image(panel, char_query)
         if b64_png:
-            caption = (
-                f"{matched_char['name']} 面板已生成（UID {resolved_uid}）"
-                if matched_char is not None
-                else ""
-            )
-            segments = [MediaSegment.from_image(base64_data=b64_png, mime_type="image/png")]
-            if caption:
-                segments.append(MediaSegment.from_text(caption))
             return OutboundMessage(
                 platform=event.platform,
                 bot_id=event.bot_id,
@@ -763,7 +755,7 @@ class HoyoQueryPlugin(BasePlugin):
                 channel_id=event.channel_id,
                 user_id=event.user_id,
                 reply_to_id=event.event_id,
-                segments=segments,
+                segments=[MediaSegment.from_image(base64_data=b64_png, mime_type="image/png")],
             )
 
         return _format_panel_summary(panel)
@@ -926,7 +918,8 @@ class HoyoQueryPlugin(BasePlugin):
             ]
             result["render_note"] = (
                 "A high-readability panel card image has already been attached to this reply. "
-                "Do NOT output a Markdown table; provide 2-4 concise, insightful sentences commenting on the build."
+                "Do NOT output a Markdown table or text summary; output `[SKIP]` so only the image is sent "
+                "(only add brief text if the user explicitly asked for build analysis, advice, or comparison)."
             )
             if matched_char is not None:
                 result["focused_character"] = matched_char["name"]

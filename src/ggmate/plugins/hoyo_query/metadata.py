@@ -137,7 +137,7 @@ C3_TALENT_SLOT: dict[str, int] = {
     "10000071": 2,  # 赛诺
     "10000114": 2,  # 丝柯克
     "10000120": 2,  # 菲林斯
-    "10000133": 2,  # 安娜丝塔夏
+    "10000149": 2,  # 安娜丝塔夏
 }
 C3_TALENT_SLOT["10000075"] = 2  # 流浪者 C3=Q
 
@@ -411,8 +411,9 @@ _RAW_GENSHIN_META: dict[str, tuple[str, str, str, str, int, str, tuple[str, ...]
     "10000130": ("莉奈娅", "Geo", "UI_AvatarIcon_Linnea", "", 0, "", ("linnea",)),
     "10000131": ("尼可", "Pyro", "UI_AvatarIcon_Nicole", "", 0, "", ("nicole",)),
     "10000132": ("桑多涅", "Geo", "UI_AvatarIcon_Sandrone", "", 0, "", ("木偶", "sandrone")),
-    "10000133": ("安娜丝塔夏", "Cryo", "UI_AvatarIcon_Anastasia", "", 0, "", ("冰神", "anastasia")),
-    "10000149": ("米提亚", "Electro", "UI_AvatarIcon_Mitia", "", 0, "", ("mitia",)),
+    "10000133": ("桑多涅", "Geo", "UI_AvatarIcon_Sandrone", "", 0, "", ("木偶", "sandrone")),
+    "10000137": ("米提亚", "Electro", "UI_AvatarIcon_Mitya", "", 0, "", ("mitia", "mitya")),
+    "10000149": ("安娜丝塔夏", "Cryo", "UI_AvatarIcon_Anastasya", "", 0, "", ("冰神", "安娜斯塔夏", "anastasya", "anastasia")),
 }
 
 

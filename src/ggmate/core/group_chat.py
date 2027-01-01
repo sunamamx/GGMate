@@ -16,6 +16,7 @@ from typing import Any, Literal
 from ggmate.agent.memory import SummaryCallback, format_media_index_text
 from ggmate.config import ProactiveChatConfig
 from ggmate.core.events import ChatType, MessageEvent, ToolContext
+from ggmate.core.observability import ObservabilityManager
 from ggmate.core.plugin_sdk import BasePlugin, command
 
 logger = logging.getLogger(__name__)
@@ -130,6 +131,7 @@ class GroupChatManager:
         redis_client: Any = None,
         summarizer: SummaryCallback | None = None,
         assistant_summary_threshold_chars: int = 600,
+        observability: ObservabilityManager | None = None,
     ) -> None:
         self.config = config
         self._clock = clock
@@ -137,6 +139,7 @@ class GroupChatManager:
         self.ttl_seconds = max(60, int(ttl_seconds))
         self.summarizer = summarizer
         self.assistant_summary_threshold_chars = max(0, int(assistant_summary_threshold_chars))
+        self.observability = observability or ObservabilityManager()
         self._sessions: dict[tuple[str, str], GroupSessionState] = {}
         self._redis: Any = redis_client
         self._owns_redis: bool = redis_client is None
@@ -255,7 +258,13 @@ class GroupChatManager:
             self._redis = None
 
     def _schedule_bot_reply_summary(
-        self, platform: str, channel_id: str, original_text: str
+        self,
+        platform: str,
+        channel_id: str,
+        original_text: str,
+        *,
+        parent_trace_id: str | None = None,
+        user_id: str = "",
     ) -> None:
         if (
             self.summarizer is None
@@ -268,56 +277,87 @@ class GroupChatManager:
         except RuntimeError:
             return
 
+        obs_session_id = self.observability.build_session_id(
+            platform=platform,
+            chat_type="group",
+            channel_id=channel_id,
+            user_id=user_id,
+        )
+        obs_user_id = (
+            self.observability.build_user_id(platform=platform, user_id=user_id)
+            if user_id
+            else None
+        )
+        resolved_parent_tid = parent_trace_id or self.observability.current_trace_id()
+
         async def _summarize() -> None:
             assert self.summarizer is not None
-            try:
-                prompt = (
-                    "请将以下机器人在群里的长回复压缩为 120~200 字的精炼要点摘要，"
-                    "保留核心结论、关键数值与配队/装备建议：\n\n"
-                    f"{original_text}"
-                )
-                condensed = (await self.summarizer(prompt)).strip()
-                if not condensed:
-                    return
-                replacement = f"[长回复摘要] {condensed}"
-                session = self._sessions.get((platform, channel_id))
-                if session is None:
-                    return
-                replaced = False
-                items = list(session.ambient)
-                for idx in range(len(items) - 1, -1, -1):
-                    if items[idx].is_bot and items[idx].text == original_text:
-                        items[idx] = AmbientMessage(
-                            speaker=items[idx].speaker,
-                            text=replacement,
-                            timestamp=items[idx].timestamp,
-                            is_bot=True,
-                        )
-                        replaced = True
-                        break
-                if replaced:
-                    session.ambient.clear()
-                    session.ambient.extend(items)
-                    if self._redis is not None:
-                        try:
-                            rkey = self._redis_ambient_key(platform, channel_id)
-                            await self._redis.delete(rkey)
-                            for it in items:
-                                payload = json.dumps(
-                                    {
-                                        "speaker": it.speaker,
-                                        "text": it.text,
-                                        "timestamp": it.timestamp,
-                                        "is_bot": it.is_bot,
-                                    },
-                                    ensure_ascii=False,
-                                )
-                                await self._redis.rpush(rkey, payload)
-                            await self._redis.expire(rkey, self.ttl_seconds)
-                        except Exception as exc:
-                            logger.warning("Redis group ambient rewrite failed: %s", exc)
-            except Exception as exc:
-                logger.warning("Async group bot reply summary failed: %s", exc)
+            with self.observability.trace(
+                "ggmate.group.summarize_reply",
+                user_id=obs_user_id,
+                session_id=obs_session_id,
+                tags=[platform, "group", "summarize_reply"],
+                input={"original_chars": len(original_text)},
+                metadata={"parent_trace_id": resolved_parent_tid},
+                detached=True,
+            ) as trace_obs:
+                try:
+                    prompt = (
+                        "请将以下机器人在群里的长回复压缩为 120~200 字的精炼要点摘要，"
+                        "保留核心结论、关键数值与配队/装备建议：\n\n"
+                        f"{original_text}"
+                    )
+                    condensed = (await self.summarizer(prompt)).strip()
+                    if not condensed:
+                        trace_obs.update(output={"replaced": False, "reason": "empty_summary"})
+                        return
+                    replacement = f"[长回复摘要] {condensed}"
+                    session = self._sessions.get((platform, channel_id))
+                    if session is None:
+                        return
+                    replaced = False
+                    items = list(session.ambient)
+                    for idx in range(len(items) - 1, -1, -1):
+                        if items[idx].is_bot and items[idx].text == original_text:
+                            items[idx] = AmbientMessage(
+                                speaker=items[idx].speaker,
+                                text=replacement,
+                                timestamp=items[idx].timestamp,
+                                is_bot=True,
+                            )
+                            replaced = True
+                            break
+                    if replaced:
+                        session.ambient.clear()
+                        session.ambient.extend(items)
+                        if self._redis is not None:
+                            try:
+                                rkey = self._redis_ambient_key(platform, channel_id)
+                                await self._redis.delete(rkey)
+                                for it in items:
+                                    payload = json.dumps(
+                                        {
+                                            "speaker": it.speaker,
+                                            "text": it.text,
+                                            "timestamp": it.timestamp,
+                                            "is_bot": it.is_bot,
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                    await self._redis.rpush(rkey, payload)
+                                await self._redis.expire(rkey, self.ttl_seconds)
+                            except Exception as exc:
+                                logger.warning("Redis group ambient rewrite failed: %s", exc)
+                    trace_obs.update(
+                        output={
+                            "replaced": replaced,
+                            "original_chars": len(original_text),
+                            "summary_chars": len(condensed),
+                        }
+                    )
+                except Exception as exc:
+                    logger.warning("Async group bot reply summary failed: %s", exc)
+                    trace_obs.update(level="WARNING", status_message=str(exc))
 
         task = loop.create_task(_summarize())
         self._bg_tasks.add(task)
@@ -419,7 +459,15 @@ class GroupChatManager:
         session.last_ambient_at = now
         self._schedule_redis_push(event.platform.value, event.channel_id, item)
 
-    def record_bot_reply(self, platform: str, channel_id: str, text: str) -> None:
+    def record_bot_reply(
+        self,
+        platform: str,
+        channel_id: str,
+        text: str,
+        *,
+        parent_trace_id: str | None = None,
+        user_id: str = "",
+    ) -> None:
         if self.config.ambient_window_size <= 0:
             return
         cleaned = (text or "").strip()
@@ -437,7 +485,13 @@ class GroupChatManager:
         session.ambient.append(item)
         session.last_ambient_at = now
         self._schedule_redis_push(platform, channel_id, item)
-        self._schedule_bot_reply_summary(platform, channel_id, cleaned)
+        self._schedule_bot_reply_summary(
+            platform,
+            channel_id,
+            cleaned,
+            parent_trace_id=parent_trace_id,
+            user_id=user_id,
+        )
 
     def format_ambient_context(
         self,

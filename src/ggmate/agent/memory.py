@@ -20,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from ggmate.config import MemoryConfig
 from ggmate.core.events import MediaSegment
+from ggmate.core.observability import ObservabilityManager
 from ggmate.core.storage import AccountStore, Base, Database
 
 logger = logging.getLogger(__name__)
@@ -459,6 +460,7 @@ class MemoryManager:
         compress_threshold_tokens: int = 150000,
         keep_recent_messages: int = 10,
         assistant_summary_threshold_chars: int = 600,
+        observability: ObservabilityManager | None = None,
     ) -> None:
         self.short_term = short_term
         self.long_term = long_term
@@ -466,6 +468,7 @@ class MemoryManager:
         self.compress_threshold_tokens = max(1000, int(compress_threshold_tokens))
         self.keep_recent_messages = max(2, int(keep_recent_messages))
         self.assistant_summary_threshold_chars = max(0, int(assistant_summary_threshold_chars))
+        self.observability = observability or ObservabilityManager()
         self._locks: dict[SessionKey, asyncio.Lock] = {}
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
@@ -476,6 +479,7 @@ class MemoryManager:
         db: Database,
         account_store: AccountStore | None = None,
         summarizer: SummaryCallback | None = None,
+        observability: ObservabilityManager | None = None,
     ) -> MemoryManager:
         return cls(
             short_term=ShortTermMemory(
@@ -488,6 +492,7 @@ class MemoryManager:
             compress_threshold_tokens=config.compress_threshold_tokens,
             keep_recent_messages=config.keep_recent_messages,
             assistant_summary_threshold_chars=config.assistant_summary_threshold_chars,
+            observability=observability,
         )
 
     def _get_lock(self, key: SessionKey) -> asyncio.Lock:
@@ -565,75 +570,141 @@ class MemoryManager:
             parts.append(f"[Earlier Conversation Summary]\n{summary}")
         return history, "\n\n".join(parts)
 
-    async def _summarize_long_assistant_reply(self, key: SessionKey, original_text: str) -> None:
+    async def _summarize_long_assistant_reply(
+        self,
+        key: SessionKey,
+        original_text: str,
+        *,
+        obs_user_id: str | None = None,
+        obs_session_id: str | None = None,
+        parent_trace_id: str | None = None,
+    ) -> None:
         if self.summarizer is None:
             return
-        try:
-            prompt = (
-                "请将以下机器人长回复压缩为 120~200 字的精炼要点摘要，保留核心结论、关键数值、配队/装备建议，"
-                "省略客套话与展开细节：\n\n"
-                f"{original_text}"
-            )
-            condensed = (await self.summarizer(prompt)).strip()
-            if not condensed:
-                return
-            replacement = f"[长回复摘要] {condensed}"
-            async with self._get_lock(key):
-                history = await self.short_term.get_history(key)
-                replaced = False
-                for idx in range(len(history) - 1, -1, -1):
-                    if history[idx].get("role") == "assistant" and history[idx].get("content") == original_text:
-                        history[idx] = {"role": "assistant", "content": replacement}
-                        replaced = True
-                        break
-                if replaced:
-                    await self.short_term.replace_history(key, history)
-        except Exception as exc:
-            logger.warning("Async assistant reply summary failed: %s", exc)
+        with self.observability.trace(
+            "ggmate.memory.summarize_reply",
+            user_id=obs_user_id,
+            session_id=obs_session_id,
+            tags=["memory", "summarize_reply"],
+            input={"original_chars": len(original_text)},
+            metadata={"parent_trace_id": parent_trace_id},
+            detached=True,
+        ) as trace_obs:
+            try:
+                prompt = (
+                    "请将以下机器人长回复压缩为 120~200 字的精炼要点摘要，保留核心结论、关键数值、配队/装备建议，"
+                    "省略客套话与展开细节：\n\n"
+                    f"{original_text}"
+                )
+                condensed = (await self.summarizer(prompt)).strip()
+                if not condensed:
+                    trace_obs.update(output={"replaced": False, "reason": "empty_summary"})
+                    return
+                replacement = f"[长回复摘要] {condensed}"
+                async with self._get_lock(key):
+                    history = await self.short_term.get_history(key)
+                    replaced = False
+                    for idx in range(len(history) - 1, -1, -1):
+                        if (
+                            history[idx].get("role") == "assistant"
+                            and history[idx].get("content") == original_text
+                        ):
+                            history[idx] = {"role": "assistant", "content": replacement}
+                            replaced = True
+                            break
+                    if replaced:
+                        await self.short_term.replace_history(key, history)
+                trace_obs.update(
+                    output={
+                        "replaced": replaced,
+                        "original_chars": len(original_text),
+                        "summary_chars": len(condensed),
+                    }
+                )
+            except Exception as exc:
+                logger.warning("Async assistant reply summary failed: %s", exc)
+                trace_obs.update(level="WARNING", status_message=str(exc))
 
-    async def _compress_if_needed(self, key: SessionKey, *, extra_tokens: int = 0) -> None:
+    async def _compress_if_needed(
+        self,
+        key: SessionKey,
+        *,
+        extra_tokens: int = 0,
+        obs_user_id: str | None = None,
+        obs_session_id: str | None = None,
+        parent_trace_id: str | None = None,
+    ) -> None:
         async with self._get_lock(key):
             history = await self.short_term.get_history(key)
             if len(history) <= self.keep_recent_messages:
                 return
             existing_summary = await self.short_term.get_summary(key)
-            total_tokens = estimate_messages_tokens(history, extra_text=existing_summary) + extra_tokens
+            total_tokens = (
+                estimate_messages_tokens(history, extra_text=existing_summary) + extra_tokens
+            )
             if total_tokens <= self.compress_threshold_tokens:
                 return
             to_compress = history[: -self.keep_recent_messages]
             snapshot_len = len(history)
 
-        # Run summarization outside the lock so new incoming messages aren't blocked.
-        new_summary = ""
-        if self.summarizer is not None:
-            try:
-                transcript = "\n".join(
-                    f"{'用户' if m.get('role') == 'user' else '助手'}: {m.get('content', '')}"
-                    for m in to_compress
-                )
-                prompt = (
-                    "请将以下较早的对话记录与已有摘要合并，生成一份简洁连贯的中文上下文摘要（300字以内），"
-                    "保留用户前提、关键结论、提到的角色/任务和媒体索引（[图片索引]/[文件索引]），去除寒暄：\n\n"
-                    f"【已有摘要】\n{existing_summary or '（无）'}\n\n"
-                    f"【新增待压缩对话】\n{transcript}"
-                )
-                new_summary = (await self.summarizer(prompt)).strip()
-            except Exception as exc:
-                logger.warning("Rolling context compression LLM failed (%s); using fallback.", exc)
+        with self.observability.trace(
+            "ggmate.memory.compress_history",
+            user_id=obs_user_id,
+            session_id=obs_session_id,
+            tags=["memory", "compress_history"],
+            input={
+                "estimated_tokens": total_tokens,
+                "threshold_tokens": self.compress_threshold_tokens,
+                "messages_to_compress": len(to_compress),
+                "keep_recent": self.keep_recent_messages,
+            },
+            metadata={"parent_trace_id": parent_trace_id},
+            detached=True,
+        ) as trace_obs:
+            # Run summarization outside the lock so new incoming messages aren't blocked.
+            new_summary = ""
+            used_fallback = False
+            if self.summarizer is not None:
+                try:
+                    transcript = "\n".join(
+                        f"{'用户' if m.get('role') == 'user' else '助手'}: {m.get('content', '')}"
+                        for m in to_compress
+                    )
+                    prompt = (
+                        "请将以下较早的对话记录与已有摘要合并，生成一份简洁连贯的中文上下文摘要（300字以内），"
+                        "保留用户前提、关键结论、提到的角色/任务和媒体索引（[图片索引]/[文件索引]），去除寒暄：\n\n"
+                        f"【已有摘要】\n{existing_summary or '（无）'}\n\n"
+                        f"【新增待压缩对话】\n{transcript}"
+                    )
+                    new_summary = (await self.summarizer(prompt)).strip()
+                except Exception as exc:
+                    logger.warning(
+                        "Rolling context compression LLM failed (%s); using fallback.", exc
+                    )
+                    trace_obs.update(level="WARNING", status_message=str(exc))
 
-        if not new_summary:
-            new_summary = _fallback_compress_lines(existing_summary, to_compress)
+            if not new_summary:
+                used_fallback = True
+                new_summary = _fallback_compress_lines(existing_summary, to_compress)
 
-        async with self._get_lock(key):
-            latest_history = await self.short_term.get_history(key)
-            drop_count = len(to_compress)
-            # Keep the last keep_recent_messages from snapshot PLUS any newer messages arrived during compression
-            if len(latest_history) >= snapshot_len:
-                kept = latest_history[drop_count:]
-            else:
-                kept = latest_history[-self.keep_recent_messages :]
-            await self.short_term.set_summary(key, new_summary)
-            await self.short_term.replace_history(key, kept)
+            async with self._get_lock(key):
+                latest_history = await self.short_term.get_history(key)
+                drop_count = len(to_compress)
+                # Keep the last keep_recent_messages from snapshot PLUS any newer messages arrived during compression
+                if len(latest_history) >= snapshot_len:
+                    kept = latest_history[drop_count:]
+                else:
+                    kept = latest_history[-self.keep_recent_messages :]
+                await self.short_term.set_summary(key, new_summary)
+                await self.short_term.replace_history(key, kept)
+
+            trace_obs.update(
+                output={
+                    "used_fallback": used_fallback,
+                    "summary_chars": len(new_summary),
+                    "kept_messages": len(kept),
+                }
+            )
 
     async def save_turn(
         self,
@@ -646,6 +717,7 @@ class MemoryManager:
         assistant_text: str,
         user_segments: list[MediaSegment] | None = None,
         extra_tokens: int = 0,
+        parent_trace_id: str | None = None,
     ) -> None:
         key = self.make_session_key(
             platform=platform,
@@ -662,10 +734,30 @@ class MemoryManager:
             and len(assistant_text) > self.assistant_summary_threshold_chars
             and self.summarizer is not None
         )
+        obs_user_id = self.observability.build_user_id(platform=platform, user_id=user_id)
+        obs_session_id = self.observability.build_session_id(
+            platform=platform,
+            chat_type=chat_type,
+            channel_id=channel_id,
+            user_id=user_id,
+        )
+        resolved_parent_tid = parent_trace_id or self.observability.current_trace_id()
 
         async def _post_process() -> None:
             if should_summarize_reply:
-                await self._summarize_long_assistant_reply(key, assistant_text)
-            await self._compress_if_needed(key, extra_tokens=extra_tokens)
+                await self._summarize_long_assistant_reply(
+                    key,
+                    assistant_text,
+                    obs_user_id=obs_user_id,
+                    obs_session_id=obs_session_id,
+                    parent_trace_id=resolved_parent_tid,
+                )
+            await self._compress_if_needed(
+                key,
+                extra_tokens=extra_tokens,
+                obs_user_id=obs_user_id,
+                obs_session_id=obs_session_id,
+                parent_trace_id=resolved_parent_tid,
+            )
 
         self._spawn_background(_post_process())

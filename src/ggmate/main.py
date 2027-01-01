@@ -25,6 +25,7 @@ from ggmate.config import Settings, load_settings
 from ggmate.core.bus import EventBus
 from ggmate.core.group_chat import GroupChatManager, GroupChatPlugin
 from ggmate.core.guard import Guard
+from ggmate.core.observability import ObservabilityManager
 from ggmate.core.plugin_sdk import PluginRegistry
 from ggmate.core.router import HybridRouter
 from ggmate.core.storage import (
@@ -58,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout_ms=cfg.render.timeout_ms,
     )
     guard = Guard(cfg.guard)
+    observability = ObservabilityManager.from_config(cfg.observability, release=__version__)
 
     # Plugin registry & built-in Genshin/HSR plugins
     registry = PluginRegistry(
@@ -67,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "account_store": account_store,
             "panel_cache": panel_cache,
             "card_renderer": card_renderer,
+            "observability": observability,
         }
     )
     registry.load_builtin_plugins(cfg.plugins.enabled)
@@ -82,6 +85,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             base_url=cfg.llm.base_url,
             database_url=cfg.storage.database_url,
             doc_store=kb_doc_store,
+            observability=observability,
         )
         registry.services["kb_doc_store"] = kb_doc_store
         registry.services["kb_image_store"] = kb_image_store
@@ -105,16 +109,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     async def _summarize_memory(prompt: str) -> str:
         assert llm_client is not None
-        resp = await llm_client.chat(
-            [
-                {
-                    "role": "system",
-                    "content": "你是一个精炼的上下文压缩助手，只输出简洁准确的中文摘要，不要额外寒暄。",
-                },
-                {"role": "user", "content": prompt},
-            ]
-        )
-        return (resp.content or "").strip()
+        messages = [
+            {
+                "role": "system",
+                "content": "你是一个精炼的上下文压缩助手，只输出简洁准确的中文摘要，不要额外寒暄。",
+            },
+            {"role": "user", "content": prompt},
+        ]
+        with observability.generation(
+            "llm.summarize",
+            model=llm_client.model,
+            input=messages,
+        ) as gen_obs:
+            resp = await llm_client.chat(messages)
+            summary_text = (resp.content or "").strip()
+            gen_obs.update(
+                model=resp.model or llm_client.model,
+                output={"content": summary_text},
+                usage_details=resp.usage.to_langfuse_dict() if resp.usage is not None else None,
+            )
+            return summary_text
 
     # Multi-turn memory & multimodal pipeline
     memory = MemoryManager.from_config(
@@ -122,6 +136,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db=db,
         account_store=account_store,
         summarizer=_summarize_memory if llm_client is not None else None,
+        observability=observability,
     )
     multimodal = MultimodalPipeline(config=cfg.multimodal, api_key=cfg.llm.api_key)
 
@@ -132,6 +147,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ttl_seconds=cfg.memory.ttl_seconds,
         summarizer=_summarize_memory if llm_client is not None else None,
         assistant_summary_threshold_chars=cfg.memory.assistant_summary_threshold_chars,
+        observability=observability,
     )
     registry.register(GroupChatPlugin(manager=group_chat))
 
@@ -144,6 +160,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             max_steps=cfg.llm.max_steps,
             multimodal_preprocessor=multimodal.preprocess_event,
             group_chat=group_chat,
+            observability=observability,
         )
 
     # Hybrid router & EventBus
@@ -153,6 +170,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         guard=guard,
         ai_fallback_handler=agent.handle if agent is not None else None,
         group_chat=group_chat,
+        observability=observability,
     )
     bus = EventBus(guard=guard, handler=router.route)
 
@@ -179,16 +197,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Unattended scheduler & /remind / set_reminder plugin
     async def _summarize_news(title: str, body: str) -> str:
         assert llm_client is not None
-        resp = await llm_client.chat(
-            [
-                {
-                    "role": "system",
-                    "content": "Summarize this game news item concisely in 1-2 sentences in the same language.",
-                },
-                {"role": "user", "content": f"Title: {title}\n\n{body}"},
-            ]
-        )
-        return resp.content.strip() or body
+        messages = [
+            {
+                "role": "system",
+                "content": "Summarize this game news item concisely in 1-2 sentences in the same language.",
+            },
+            {"role": "user", "content": f"Title: {title}\n\n{body}"},
+        ]
+        with observability.trace(
+            "ggmate.scheduler.summarize_news",
+            tags=["scheduler", "news"],
+            input={"title": title, "body_chars": len(body)},
+            detached=True,
+        ) as trace_obs:
+            with observability.generation(
+                "llm.summarize_news",
+                model=llm_client.model,
+                input=messages,
+            ) as gen_obs:
+                resp = await llm_client.chat(messages)
+                summary = resp.content.strip() or body
+                gen_obs.update(
+                    model=resp.model or llm_client.model,
+                    output={"content": summary},
+                    usage_details=resp.usage.to_langfuse_dict() if resp.usage is not None else None,
+                )
+            trace_obs.update(output={"summary_chars": len(summary)})
+            return summary
 
     checkin_plugin = registry.plugins.get("hoyo_checkin")
     scheduler_engine = SchedulerEngine(
@@ -223,6 +258,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await group_chat.aclose()
             if llm_client is not None:
                 await llm_client.aclose()
+            await observability.aclose()
             await db.close()
             logger.info("%s stopped", cfg.app.name)
 
@@ -235,6 +271,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.panel_cache = panel_cache
     app.state.card_renderer = card_renderer
     app.state.guard = guard
+    app.state.observability = observability
     app.state.registry = registry
     app.state.router = router
     app.state.group_chat = group_chat

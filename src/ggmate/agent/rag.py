@@ -10,6 +10,7 @@ import logging
 import math
 import mimetypes
 import re
+import time
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from ggmate.config import RAGConfig
 from ggmate.core.events import MediaSegment, MessageEvent, OutboundMessage, ToolContext
+from ggmate.core.observability import ObservabilityManager
 from ggmate.core.plugin_sdk import BasePlugin, PluginRegistry, command, tool
 from ggmate.core.storage import KBDocumentStore, KBImageRecord, KBImageStore
 
@@ -1226,11 +1228,13 @@ class KnowledgeBase:
         embedder: BaseEmbedder | None = None,
         config: RAGConfig | None = None,
         doc_store: KBDocumentStore | None = None,
+        observability: ObservabilityManager | None = None,
     ) -> None:
         self.config = config or RAGConfig()
         self.store: BaseVectorStore = store or InMemoryVectorStore()
         self.embedder: BaseEmbedder = embedder or HashEmbedder()
         self.doc_store: KBDocumentStore | None = doc_store
+        self.observability = observability or ObservabilityManager()
 
     @classmethod
     def from_config(
@@ -1241,6 +1245,7 @@ class KnowledgeBase:
         base_url: str = "https://api.openai.com/v1",
         database_url: str = "",
         doc_store: KBDocumentStore | None = None,
+        observability: ObservabilityManager | None = None,
     ) -> KnowledgeBase:
         resolved_emb_base = config.embedding_base_url or base_url
         resolved_emb_key = (
@@ -1302,7 +1307,13 @@ class KnowledgeBase:
         else:
             store = InMemoryVectorStore()
 
-        return cls(store=store, embedder=embedder, config=config, doc_store=doc_store)
+        return cls(
+            store=store,
+            embedder=embedder,
+            config=config,
+            doc_store=doc_store,
+            observability=observability,
+        )
 
     async def add_text(
         self,
@@ -1518,49 +1529,87 @@ class KnowledgeBase:
             mapped = SCOPE_TO_CATEGORIES.get(clean_scope)
             if mapped:
                 filters["categories"] = list(mapped)
-        query_vec = await self.embedder.embed_query(clean_query)
-        fetch_k = min(max(k * 3, 12), 40) if self.config.parent_child_enabled else k
-        raw_hits = await self.store.search(
-            query_vec,
-            top_k=fetch_k,
-            query_text=clean_query,
-            filters=filters or None,
-        )
-        if not self.config.parent_child_enabled:
-            return raw_hits[:k]
+        with self.observability.span(
+            "rag.search",
+            as_type="retriever",
+            input={
+                "query": clean_query,
+                "top_k": k,
+                "scope": scope,
+                "game": clean_game,
+                "filters": filters or None,
+            },
+            metadata={"parent_child_enabled": bool(self.config.parent_child_enabled)},
+        ) as rag_obs:
+            t0 = time.perf_counter()
+            query_vec = await self.embedder.embed_query(clean_query)
+            embed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-        promoted: list[SearchResult] = []
-        seen_parents: set[str] = set()
-        for hit in raw_hits:
-            parent_id = str(hit.chunk.metadata.get("parent_id") or "")
-            dedup_key = parent_id or hit.chunk.chunk_id
-            if dedup_key in seen_parents:
-                continue
-            seen_parents.add(dedup_key)
+            fetch_k = min(max(k * 3, 12), 40) if self.config.parent_child_enabled else k
+            t1 = time.perf_counter()
+            raw_hits = await self.store.search(
+                query_vec,
+                top_k=fetch_k,
+                query_text=clean_query,
+                filters=filters or None,
+            )
+            store_search_ms = round((time.perf_counter() - t1) * 1000.0, 2)
 
-            parent_content = hit.chunk.metadata.get("parent_content")
-            if isinstance(parent_content, str) and parent_content.strip():
-                clean_meta = {
-                    mk: mv
-                    for mk, mv in hit.chunk.metadata.items()
-                    if mk != "parent_content"
-                }
-                clean_meta["matched_child"] = hit.chunk.content
-                promoted_chunk = DocumentChunk(
-                    chunk_id=hit.chunk.chunk_id,
-                    doc_id=hit.chunk.doc_id,
-                    title=hit.chunk.title,
-                    content=parent_content,
-                    chunk_index=hit.chunk.chunk_index,
-                    source=hit.chunk.source,
-                    metadata=clean_meta,
-                )
-                promoted.append(SearchResult(chunk=promoted_chunk, score=hit.score))
+            if not self.config.parent_child_enabled:
+                final_hits = raw_hits[:k]
             else:
-                promoted.append(hit)
-            if len(promoted) >= k:
-                break
-        return promoted
+                promoted: list[SearchResult] = []
+                seen_parents: set[str] = set()
+                for hit in raw_hits:
+                    parent_id = str(hit.chunk.metadata.get("parent_id") or "")
+                    dedup_key = parent_id or hit.chunk.chunk_id
+                    if dedup_key in seen_parents:
+                        continue
+                    seen_parents.add(dedup_key)
+
+                    parent_content = hit.chunk.metadata.get("parent_content")
+                    if isinstance(parent_content, str) and parent_content.strip():
+                        clean_meta = {
+                            mk: mv
+                            for mk, mv in hit.chunk.metadata.items()
+                            if mk != "parent_content"
+                        }
+                        clean_meta["matched_child"] = hit.chunk.content
+                        promoted_chunk = DocumentChunk(
+                            chunk_id=hit.chunk.chunk_id,
+                            doc_id=hit.chunk.doc_id,
+                            title=hit.chunk.title,
+                            content=parent_content,
+                            chunk_index=hit.chunk.chunk_index,
+                            source=hit.chunk.source,
+                            metadata=clean_meta,
+                        )
+                        promoted.append(SearchResult(chunk=promoted_chunk, score=hit.score))
+                    else:
+                        promoted.append(hit)
+                    if len(promoted) >= k:
+                        break
+                final_hits = promoted
+
+            rag_obs.update(
+                output={
+                    "raw_child_hits": len(raw_hits),
+                    "returned_count": len(final_hits),
+                    "embed_ms": embed_ms,
+                    "store_search_ms": store_search_ms,
+                    "results": [
+                        {
+                            "doc_id": h.chunk.doc_id,
+                            "title": h.chunk.title,
+                            "category": str(h.chunk.metadata.get("category", "")),
+                            "score": round(float(h.score), 4),
+                            "matched_child": str(h.chunk.metadata.get("matched_child", ""))[:120],
+                        }
+                        for h in final_hits
+                    ],
+                }
+            )
+            return final_hits
 
 
 class KBSearchInput(BaseModel):

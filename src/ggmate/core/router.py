@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from ggmate.config import RouterConfig
 from ggmate.core.events import ChatType, MessageEvent, OutboundMessage, ToolContext
 from ggmate.core.group_chat import GroupChatManager
 from ggmate.core.guard import Guard
+from ggmate.core.observability import ObservabilityManager
 from ggmate.core.plugin_sdk import PluginRegistry
 
 logger = logging.getLogger(__name__)
@@ -26,12 +28,14 @@ class HybridRouter:
         guard: Guard,
         ai_fallback_handler: AIFallbackHandler | None = None,
         group_chat: GroupChatManager | None = None,
+        observability: ObservabilityManager | None = None,
     ) -> None:
         self._config = config
         self._registry = registry
         self._guard = guard
         self.ai_fallback_handler = ai_fallback_handler
         self.group_chat = group_chat
+        self.observability = observability or ObservabilityManager()
 
     def _strip_prefix(self, text: str) -> tuple[bool, str]:
         stripped = text.strip()
@@ -49,6 +53,19 @@ class HybridRouter:
         lower_text = event.clean_text.lower()
         return any(word.lower() in lower_text for word in trigger.wake_words)
 
+    @staticmethod
+    def _summarize_outbound(reply: OutboundMessage | None) -> dict[str, Any]:
+        if reply is None:
+            return {"replied": False, "text_chars": 0, "image_count": 0}
+        text = reply.text or ""
+        image_count = sum(1 for seg in reply.segments if seg.type == "image")
+        return {
+            "replied": True,
+            "text_preview": text[:300],
+            "text_chars": len(text),
+            "image_count": image_count,
+        }
+
     async def route(self, event: MessageEvent) -> OutboundMessage | None:
         ctx = ToolContext(
             platform=event.platform,
@@ -57,6 +74,14 @@ class HybridRouter:
             user_id=event.user_id,
             bot_id=event.bot_id,
             is_owner=self._guard.is_owner(event.user_id),
+        )
+        obs = self.observability
+        obs_user_id = obs.build_user_id(platform=event.platform.value, user_id=event.user_id)
+        obs_session_id = obs.build_session_id(
+            platform=event.platform.value,
+            chat_type=event.chat_type.value,
+            channel_id=event.channel_id,
+            user_id=event.user_id,
         )
 
         has_prefix, body = self._strip_prefix(event.clean_text)
@@ -81,6 +106,47 @@ class HybridRouter:
 
                 args_text = (match.group(1) or "").strip()
                 assert cmd.handler is not None
+
+                if obs.config.trace_commands:
+                    with (
+                        obs.trace(
+                            "ggmate.turn",
+                            user_id=obs_user_id,
+                            session_id=obs_session_id,
+                            tags=[event.platform.value, event.chat_type.value, "command", cmd.name],
+                            input={
+                                "text": event.clean_text,
+                                "command": cmd.name,
+                                "args": args_text,
+                            },
+                            metadata={
+                                "event_id": event.event_id,
+                                "bot_id": event.bot_id,
+                                "is_owner": ctx.is_owner,
+                            },
+                        ) as trace_obs,
+                        obs.span(
+                            f"command.{cmd.name}",
+                            input={"args": args_text},
+                        ) as cmd_obs,
+                    ):
+                        try:
+                            result = await cmd.handler(event, args_text, ctx)
+                        except Exception as exc:
+                            cmd_obs.update(level="ERROR", status_message=str(exc))
+                            trace_obs.update(level="ERROR", status_message=str(exc))
+                            raise
+                        if result is None:
+                            outbound: OutboundMessage | None = None
+                        elif isinstance(result, OutboundMessage):
+                            outbound = result
+                        else:
+                            outbound = OutboundMessage.reply_text(event, str(result))
+                        summary = self._summarize_outbound(outbound)
+                        cmd_obs.update(output=summary)
+                        trace_obs.update(output=summary)
+                        return outbound
+
                 result = await cmd.handler(event, args_text, ctx)
                 if result is None:
                     return None
@@ -96,22 +162,92 @@ class HybridRouter:
                 self.group_chat.record_user_message(event)
                 decision = self.group_chat.evaluate(event, explicitly_triggered=explicit)
                 if not decision.should_reply:
+                    if obs.config.trace_ignored_group_messages:
+                        with obs.trace(
+                            "ggmate.turn",
+                            user_id=obs_user_id,
+                            session_id=obs_session_id,
+                            tags=[event.platform.value, event.chat_type.value, "ignored"],
+                            input={"text": event.clean_text},
+                            metadata={
+                                "event_id": event.event_id,
+                                "explicit": explicit,
+                                "decision_reason": decision.reason,
+                            },
+                        ) as ignored_obs:
+                            ignored_obs.update(output={"replied": False, "reason": decision.reason})
                     return None
                 if self.ai_fallback_handler is None:
                     return None
                 event.raw_payload["_ggmate_chat_mode"] = decision.mode
-                with self.group_chat.busy_guard(event.platform.value, event.channel_id):
-                    reply = await self.ai_fallback_handler(event, ctx)
-                if reply is not None and reply.text:
-                    self.group_chat.record_bot_reply(
-                        event.platform.value, event.channel_id, reply.text
+                with obs.trace(
+                    "ggmate.turn",
+                    user_id=obs_user_id,
+                    session_id=obs_session_id,
+                    tags=[event.platform.value, event.chat_type.value, decision.mode or "group"],
+                    input={
+                        "text": event.clean_text,
+                        "user_name": event.user_name,
+                        "media_count": sum(1 for s in event.segments if s.type != "text"),
+                    },
+                    metadata={
+                        "event_id": event.event_id,
+                        "bot_id": event.bot_id,
+                        "chat_mode": decision.mode,
+                        "explicit": explicit,
+                        "decision_reason": decision.reason,
+                        "is_owner": ctx.is_owner,
+                    },
+                ) as trace_obs:
+                    with obs.span(
+                        "group_chat.evaluate",
+                        input={"explicit": explicit},
+                    ) as eval_obs:
+                        eval_obs.update(
+                            output={
+                                "should_reply": decision.should_reply,
+                                "mode": decision.mode,
+                                "reason": decision.reason,
+                            }
+                        )
+                    with self.group_chat.busy_guard(event.platform.value, event.channel_id):
+                        reply = await self.ai_fallback_handler(event, ctx)
+                    summary = self._summarize_outbound(reply)
+                    trace_obs.update(
+                        output=summary,
+                        metadata={"skipped": not summary["replied"]},
                     )
-                return reply
+                    if reply is not None and reply.text:
+                        self.group_chat.record_bot_reply(
+                            event.platform.value,
+                            event.channel_id,
+                            reply.text,
+                            parent_trace_id=trace_obs.trace_id,
+                            user_id=event.user_id,
+                        )
+                    return reply
 
             if not explicit:
                 return None
 
         if self.ai_fallback_handler is not None:
-            return await self.ai_fallback_handler(event, ctx)
+            with obs.trace(
+                "ggmate.turn",
+                user_id=obs_user_id,
+                session_id=obs_session_id,
+                tags=[event.platform.value, event.chat_type.value, "private"],
+                input={
+                    "text": event.clean_text,
+                    "media_count": sum(1 for s in event.segments if s.type != "text"),
+                },
+                metadata={
+                    "event_id": event.event_id,
+                    "bot_id": event.bot_id,
+                    "is_owner": ctx.is_owner,
+                },
+            ) as trace_obs:
+                reply = await self.ai_fallback_handler(event, ctx)
+                trace_obs.update(output=self._summarize_outbound(reply))
+                return reply
 
         return None

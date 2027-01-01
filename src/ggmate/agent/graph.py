@@ -17,6 +17,7 @@ from ggmate.core.group_chat import (
     PROACTIVE_CHAT_STYLE_PROMPT,
     GroupChatManager,
 )
+from ggmate.core.observability import ObservabilityManager
 from ggmate.core.plugin_sdk import PluginRegistry
 
 logger = logging.getLogger(__name__)
@@ -119,6 +120,7 @@ class AutonomousAgent:
         system_prompt: str | None = None,
         multimodal_preprocessor: MultimodalPreprocessor | None = None,
         group_chat: GroupChatManager | None = None,
+        observability: ObservabilityManager | None = None,
     ) -> None:
         self.llm = llm
         self.registry = registry
@@ -127,6 +129,7 @@ class AutonomousAgent:
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
         self.multimodal_preprocessor = multimodal_preprocessor
         self.group_chat = group_chat
+        self.observability = observability or ObservabilityManager()
         self._graph = self._build_graph()
 
     def _build_graph(self) -> Any:
@@ -160,44 +163,64 @@ class AutonomousAgent:
     async def _node_load_memory(self, state: AgentState) -> dict[str, Any]:
         ctx = state["ctx"]
         use_group_timeline = self._use_group_timeline(ctx)
-        if use_group_timeline and self.group_chat is not None:
-            await self.group_chat.hydrate_ambient(ctx.platform.value, ctx.channel_id)
+        with self.observability.span(
+            "agent.load_memory",
+            input={
+                "use_group_timeline": use_group_timeline,
+                "chat_type": ctx.chat_type.value,
+            },
+        ) as mem_obs:
+            if use_group_timeline and self.group_chat is not None:
+                await self.group_chat.hydrate_ambient(ctx.platform.value, ctx.channel_id)
 
-        history, memory_ctx = await self.memory.load_context(
-            platform=ctx.platform.value,
-            chat_type=ctx.chat_type.value,
-            channel_id=ctx.channel_id,
-            user_id=ctx.user_id,
-            include_short_term=not use_group_timeline,
-        )
-
-        sys_prompt = self.system_prompt
-        if memory_ctx:
-            sys_prompt = f"{sys_prompt}\n\n{memory_ctx}"
-
-        event = state["event"]
-        chat_mode = str(event.raw_payload.get("_ggmate_chat_mode") or "")
-        if ctx.chat_type in (ChatType.GROUP, ChatType.GUILD_CHANNEL) and self.group_chat is not None:
-            sys_prompt = f"{sys_prompt}\n\n{GROUP_SAFETY_GUARDRAIL_PROMPT}"
-            if chat_mode in ("proactive", "active_chat"):
-                sys_prompt = f"{sys_prompt}\n\n{PROACTIVE_CHAT_STYLE_PROMPT}"
-            ambient_ctx = self.group_chat.format_ambient_context(
-                ctx.platform.value, ctx.channel_id, exclude_latest=True
+            history, memory_ctx = await self.memory.load_context(
+                platform=ctx.platform.value,
+                chat_type=ctx.chat_type.value,
+                channel_id=ctx.channel_id,
+                user_id=ctx.user_id,
+                include_short_term=not use_group_timeline,
             )
-            if ambient_ctx:
-                sys_prompt = f"{sys_prompt}\n\n{ambient_ctx}"
 
-        user_content = state["user_content"]
-        if (
-            chat_mode in ("proactive", "active_chat")
-            and isinstance(user_content, str)
-            and event.user_name
-        ):
-            user_content = f"[{event.user_name}]: {user_content}"
+            sys_prompt = self.system_prompt
+            if memory_ctx:
+                sys_prompt = f"{sys_prompt}\n\n{memory_ctx}"
 
-        messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
-        messages.extend(history)
-        messages.append({"role": "user", "content": user_content})
+            event = state["event"]
+            chat_mode = str(event.raw_payload.get("_ggmate_chat_mode") or "")
+            ambient_ctx = ""
+            if (
+                ctx.chat_type in (ChatType.GROUP, ChatType.GUILD_CHANNEL)
+                and self.group_chat is not None
+            ):
+                sys_prompt = f"{sys_prompt}\n\n{GROUP_SAFETY_GUARDRAIL_PROMPT}"
+                if chat_mode in ("proactive", "active_chat"):
+                    sys_prompt = f"{sys_prompt}\n\n{PROACTIVE_CHAT_STYLE_PROMPT}"
+                ambient_ctx = self.group_chat.format_ambient_context(
+                    ctx.platform.value, ctx.channel_id, exclude_latest=True
+                )
+                if ambient_ctx:
+                    sys_prompt = f"{sys_prompt}\n\n{ambient_ctx}"
+
+            user_content = state["user_content"]
+            if (
+                chat_mode in ("proactive", "active_chat")
+                and isinstance(user_content, str)
+                and event.user_name
+            ):
+                user_content = f"[{event.user_name}]: {user_content}"
+
+            messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
+            messages.extend(history)
+            messages.append({"role": "user", "content": user_content})
+
+            mem_obs.update(
+                output={
+                    "history_messages": len(history),
+                    "has_memory_context": bool(memory_ctx),
+                    "has_ambient_context": bool(ambient_ctx),
+                    "estimated_system_tokens": estimate_tokens(sys_prompt),
+                }
+            )
 
         return {
             "memory_context": memory_ctx,
@@ -213,54 +236,95 @@ class AutonomousAgent:
         tool_specs = self.registry.get_tools()
         tool_schemas = [spec.json_schema() for spec in tool_specs] if tool_specs else None
 
-        try:
-            response = await self.llm.chat(state["messages"], tools=tool_schemas)
-        except Exception as exc:
-            logger.exception("LLM invocation failed: %s", exc)
-            return {
-                "pending_tool_calls": [],
-                "final_reply": FALLBACK_ERROR_REPLY,
-                "error": str(exc),
-            }
+        llm_model = str(getattr(self.llm, "model", "") or "")
+        model_params = {
+            "temperature": getattr(self.llm, "temperature", None),
+            "top_p": getattr(self.llm, "top_p", None),
+            "max_tokens": getattr(self.llm, "max_tokens", None),
+            "reasoning_effort": getattr(self.llm, "reasoning_effort", None),
+        }
 
-        if response.tool_calls:
-            if state["steps"] >= self.max_steps:
-                logger.warning(
-                    "AutonomousAgent hit max_steps=%d for user=%s; terminating tool loop.",
-                    self.max_steps,
-                    state["ctx"].user_id,
-                )
-                fallback_text = (response.content or "").strip() or MAX_STEPS_FALLBACK_REPLY
+        with self.observability.generation(
+            "llm.chat",
+            model=llm_model or None,
+            model_parameters=model_params,
+            input=state["messages"],
+            metadata={
+                "step": state["steps"],
+                "tool_count": len(tool_schemas) if tool_schemas else 0,
+            },
+        ) as gen_obs:
+            try:
+                response = await self.llm.chat(state["messages"], tools=tool_schemas)
+            except Exception as exc:
+                logger.exception("LLM invocation failed: %s", exc)
+                gen_obs.update(level="ERROR", status_message=str(exc))
                 return {
                     "pending_tool_calls": [],
-                    "final_reply": fallback_text,
+                    "final_reply": FALLBACK_ERROR_REPLY,
+                    "error": str(exc),
                 }
 
-            assistant_msg: dict[str, Any] = {
-                "role": "assistant",
-                "content": response.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.name,
-                            "arguments": json.dumps(tc.arguments, ensure_ascii=False),
-                        },
-                    }
-                    for tc in response.tool_calls
-                ],
-            }
-            return {
-                "messages": [*state["messages"], assistant_msg],
-                "pending_tool_calls": response.tool_calls,
-            }
+            usage_details = response.usage.to_langfuse_dict() if response.usage is not None else None
+            resolved_model = response.model or llm_model or None
 
-        reply_text = (response.content or "").strip()
-        return {
-            "pending_tool_calls": [],
-            "final_reply": reply_text,
-        }
+            if response.tool_calls:
+                hit_max_steps = state["steps"] >= self.max_steps
+                gen_obs.update(
+                    model=resolved_model,
+                    usage_details=usage_details,
+                    output={
+                        "content": response.content or "",
+                        "tool_calls": [
+                            {"name": tc.name, "arguments": tc.arguments}
+                            for tc in response.tool_calls
+                        ],
+                    },
+                    metadata={"hit_max_steps": hit_max_steps},
+                )
+                if hit_max_steps:
+                    logger.warning(
+                        "AutonomousAgent hit max_steps=%d for user=%s; terminating tool loop.",
+                        self.max_steps,
+                        state["ctx"].user_id,
+                    )
+                    fallback_text = (response.content or "").strip() or MAX_STEPS_FALLBACK_REPLY
+                    return {
+                        "pending_tool_calls": [],
+                        "final_reply": fallback_text,
+                    }
+
+                assistant_msg: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": response.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.name,
+                                "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                            },
+                        }
+                        for tc in response.tool_calls
+                    ],
+                }
+                return {
+                    "messages": [*state["messages"], assistant_msg],
+                    "pending_tool_calls": response.tool_calls,
+                }
+
+            reply_text = (response.content or "").strip()
+            gen_obs.update(
+                model=resolved_model,
+                usage_details=usage_details,
+                output={"content": reply_text},
+                metadata={"is_skip": _is_skip_reply(reply_text)},
+            )
+            return {
+                "pending_tool_calls": [],
+                "final_reply": reply_text,
+            }
 
     @staticmethod
     def _route_after_llm(state: AgentState) -> str:
@@ -274,28 +338,46 @@ class AutonomousAgent:
         outbound_images = list(state.get("outbound_images") or [])
 
         for tc in state["pending_tool_calls"]:
-            try:
-                result = await self.registry.execute_tool(tc.name, tc.arguments, ctx)
-                if isinstance(result, dict) and "_outbound_images" in result:
-                    sanitized = dict(result)
-                    raw_images = sanitized.pop("_outbound_images", None) or []
-                    for item in raw_images:
-                        if isinstance(item, MediaSegment):
-                            outbound_images.append(item)
-                        elif isinstance(item, dict):
-                            outbound_images.append(
-                                MediaSegment.from_image(
-                                    url=item.get("url"),
-                                    base64_data=item.get("base64_data"),
-                                    mime_type=str(item.get("mime_type") or "image/jpeg"),
+            with self.observability.span(
+                f"tool.{tc.name}",
+                as_type="tool",
+                input=tc.arguments,
+                metadata={"tool_call_id": tc.id, "step": state["steps"]},
+            ) as tool_obs:
+                try:
+                    result = await self.registry.execute_tool(tc.name, tc.arguments, ctx)
+                    if isinstance(result, dict) and "_outbound_images" in result:
+                        sanitized = dict(result)
+                        raw_images = sanitized.pop("_outbound_images", None) or []
+                        for item in raw_images:
+                            if isinstance(item, MediaSegment):
+                                outbound_images.append(item)
+                            elif isinstance(item, dict):
+                                outbound_images.append(
+                                    MediaSegment.from_image(
+                                        url=item.get("url"),
+                                        base64_data=item.get("base64_data"),
+                                        mime_type=str(item.get("mime_type") or "image/jpeg"),
+                                    )
                                 )
-                            )
-                    content = _serialize_tool_result(sanitized)
-                else:
-                    content = _serialize_tool_result(result)
-            except Exception as exc:
-                logger.warning("Tool '%s' failed: %s", tc.name, exc)
-                content = json.dumps({"error": str(exc)}, ensure_ascii=False)
+                        content = _serialize_tool_result(sanitized)
+                        tool_obs.update(
+                            output={
+                                **sanitized,
+                                "_outbound_images_count": len(raw_images),
+                            }
+                        )
+                    else:
+                        content = _serialize_tool_result(result)
+                        tool_obs.update(output=result)
+                except Exception as exc:
+                    logger.warning("Tool '%s' failed: %s", tc.name, exc)
+                    content = json.dumps({"error": str(exc)}, ensure_ascii=False)
+                    tool_obs.update(
+                        output={"error": str(exc)},
+                        level="ERROR",
+                        status_message=str(exc),
+                    )
 
             new_messages.append(
                 {
@@ -322,20 +404,24 @@ class AutonomousAgent:
         # the unified group timeline so we avoid duplicating turns in per-user ShortTermMemory.
         if self._use_group_timeline(ctx):
             return {}
-        try:
-            sys_msg = state["messages"][0].get("content", "") if state.get("messages") else ""
-            await self.memory.save_turn(
-                platform=ctx.platform.value,
-                chat_type=ctx.chat_type.value,
-                channel_id=ctx.channel_id,
-                user_id=ctx.user_id,
-                user_text=state["user_text"],
-                assistant_text=final_reply,
-                user_segments=state["event"].segments,
-                extra_tokens=estimate_tokens(str(sys_msg)),
-            )
-        except Exception as exc:
-            logger.warning("Failed to persist conversation turn to memory: %s", exc)
+        with self.observability.span("agent.save_memory") as save_obs:
+            try:
+                sys_msg = state["messages"][0].get("content", "") if state.get("messages") else ""
+                await self.memory.save_turn(
+                    platform=ctx.platform.value,
+                    chat_type=ctx.chat_type.value,
+                    channel_id=ctx.channel_id,
+                    user_id=ctx.user_id,
+                    user_text=state["user_text"],
+                    assistant_text=final_reply,
+                    user_segments=state["event"].segments,
+                    extra_tokens=estimate_tokens(str(sys_msg)),
+                    parent_trace_id=self.observability.current_trace_id(),
+                )
+                save_obs.update(output={"saved": True, "reply_chars": len(final_reply)})
+            except Exception as exc:
+                logger.warning("Failed to persist conversation turn to memory: %s", exc)
+                save_obs.update(level="WARNING", status_message=str(exc))
         return {}
 
     async def handle(self, event: MessageEvent, ctx: ToolContext) -> OutboundMessage | None:
@@ -343,23 +429,55 @@ class AutonomousAgent:
         user_text, user_content = _build_default_user_content(event)
 
         if self.multimodal_preprocessor is not None:
-            try:
-                processed = await self.multimodal_preprocessor(event, ctx)
-                if isinstance(processed, str) and processed.strip():
-                    user_text = processed.strip()
-                    user_content = user_text
-                elif isinstance(processed, list) and processed:
-                    user_content = processed
-                    text_parts = [
-                        str(block.get("text", "")).strip()
-                        for block in processed
-                        if isinstance(block, dict) and block.get("type") == "text"
-                    ]
-                    joined = " ".join(p for p in text_parts if p)
-                    if joined:
-                        user_text = joined
-            except Exception as exc:
-                logger.warning("Multimodal preprocessor failed (%s); using raw event text.", exc)
+            has_media = any(seg.type != "text" for seg in event.segments)
+            if has_media:
+                with self.observability.span(
+                    "multimodal.preprocess",
+                    input={
+                        "media_types": [seg.type for seg in event.segments if seg.type != "text"]
+                    },
+                ) as mm_obs:
+                    try:
+                        processed = await self.multimodal_preprocessor(event, ctx)
+                        if isinstance(processed, str) and processed.strip():
+                            user_text = processed.strip()
+                            user_content = user_text
+                        elif isinstance(processed, list) and processed:
+                            user_content = processed
+                            text_parts = [
+                                str(block.get("text", "")).strip()
+                                for block in processed
+                                if isinstance(block, dict) and block.get("type") == "text"
+                            ]
+                            joined = " ".join(p for p in text_parts if p)
+                            if joined:
+                                user_text = joined
+                        mm_obs.update(output={"user_text_preview": user_text[:200]})
+                    except Exception as exc:
+                        logger.warning(
+                            "Multimodal preprocessor failed (%s); using raw event text.", exc
+                        )
+                        mm_obs.update(level="WARNING", status_message=str(exc))
+            else:
+                try:
+                    processed = await self.multimodal_preprocessor(event, ctx)
+                    if isinstance(processed, str) and processed.strip():
+                        user_text = processed.strip()
+                        user_content = user_text
+                    elif isinstance(processed, list) and processed:
+                        user_content = processed
+                        text_parts = [
+                            str(block.get("text", "")).strip()
+                            for block in processed
+                            if isinstance(block, dict) and block.get("type") == "text"
+                        ]
+                        joined = " ".join(p for p in text_parts if p)
+                        if joined:
+                            user_text = joined
+                except Exception as exc:
+                    logger.warning(
+                        "Multimodal preprocessor failed (%s); using raw event text.", exc
+                    )
 
         if not user_text and not user_content:
             return None

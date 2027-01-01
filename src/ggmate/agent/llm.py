@@ -25,12 +25,37 @@ class ToolCallRequest:
 
 
 @dataclass(slots=True)
+class LLMUsage:
+    """Normalized token usage reported by OpenAI-compatible chat completion APIs."""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    cached_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+    def to_langfuse_dict(self) -> dict[str, int]:
+        details: dict[str, int] = {
+            "input": max(0, int(self.prompt_tokens)),
+            "output": max(0, int(self.completion_tokens)),
+            "total": max(0, int(self.total_tokens)),
+        }
+        if self.cached_tokens is not None and self.cached_tokens >= 0:
+            details["input_cache_read"] = int(self.cached_tokens)
+        if self.reasoning_tokens is not None and self.reasoning_tokens >= 0:
+            details["output_reasoning"] = int(self.reasoning_tokens)
+        return details
+
+
+@dataclass(slots=True)
 class LLMResponse:
     """Normalized chat completion response from an LLM provider."""
 
     content: str = ""
     tool_calls: list[ToolCallRequest] = field(default_factory=list)
     raw: Any = None
+    model: str = ""
+    usage: LLMUsage | None = None
 
 
 class BaseLLMClient(ABC):
@@ -46,6 +71,58 @@ class BaseLLMClient(ABC):
         max_tokens: int | None = None,
     ) -> LLMResponse:
         """Send chat messages (text or multimodal content blocks) and optional tool schemas."""
+
+
+def _extract_usage(completion: Any) -> LLMUsage | None:
+    usage = getattr(completion, "usage", None)
+    if usage is None:
+        return None
+
+    def _get(obj: Any, key: str) -> Any:
+        if isinstance(obj, dict):
+            return obj.get(key)
+        return getattr(obj, key, None)
+
+    prompt_tokens = _get(usage, "prompt_tokens")
+    if prompt_tokens is None:
+        prompt_tokens = _get(usage, "input_tokens")
+    completion_tokens = _get(usage, "completion_tokens")
+    if completion_tokens is None:
+        completion_tokens = _get(usage, "output_tokens")
+    total_tokens = _get(usage, "total_tokens")
+
+    if prompt_tokens is None and completion_tokens is None and total_tokens is None:
+        return None
+
+    p = int(prompt_tokens or 0)
+    c = int(completion_tokens or 0)
+    t = int(total_tokens) if total_tokens is not None else (p + c)
+
+    cached: int | None = None
+    prompt_details = _get(usage, "prompt_tokens_details")
+    if prompt_details is not None:
+        raw_cached = _get(prompt_details, "cached_tokens")
+        if raw_cached is not None:
+            cached = int(raw_cached)
+    if cached is None:
+        raw_cached = _get(usage, "cache_read_input_tokens")
+        if raw_cached is not None:
+            cached = int(raw_cached)
+
+    reasoning: int | None = None
+    comp_details = _get(usage, "completion_tokens_details")
+    if comp_details is not None:
+        raw_reasoning = _get(comp_details, "reasoning_tokens")
+        if raw_reasoning is not None:
+            reasoning = int(raw_reasoning)
+
+    return LLMUsage(
+        prompt_tokens=p,
+        completion_tokens=c,
+        total_tokens=t,
+        cached_tokens=cached,
+        reasoning_tokens=reasoning,
+    )
 
 
 def _parse_tool_arguments(raw_args: str | dict[str, Any] | None) -> dict[str, Any]:
@@ -139,8 +216,16 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
             kwargs["tool_choice"] = "auto"
 
         completion = await self._client.chat.completions.create(**kwargs)
+        resolved_model = str(getattr(completion, "model", "") or self.model)
+        usage = _extract_usage(completion)
         if not completion.choices:
-            return LLMResponse(content="", tool_calls=[], raw=completion)
+            return LLMResponse(
+                content="",
+                tool_calls=[],
+                raw=completion,
+                model=resolved_model,
+                usage=usage,
+            )
 
         msg = completion.choices[0].message
         content = msg.content if isinstance(msg.content, str) else ""
@@ -158,7 +243,13 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
                 )
             )
 
-        return LLMResponse(content=content, tool_calls=parsed_calls, raw=completion)
+        return LLMResponse(
+            content=content,
+            tool_calls=parsed_calls,
+            raw=completion,
+            model=resolved_model,
+            usage=usage,
+        )
 
     async def aclose(self) -> None:
         """Close the underlying AsyncOpenAI HTTP client."""

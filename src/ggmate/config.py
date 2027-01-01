@@ -182,6 +182,24 @@ class RenderConfig(BaseModel):
     timeout_ms: int = 15000
 
 
+class LangfuseConfig(BaseModel):
+    enabled: bool = False
+    host: str = "http://192.168.31.174:3000"
+    public_key: str = ""
+    secret_key: str = ""
+    environment: str = "production"
+    release: str = ""
+    sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    trace_commands: bool = True
+    trace_ignored_group_messages: bool = False
+    max_field_chars: int = Field(default=16000, ge=256)
+    flush_timeout_seconds: float = Field(default=3.0, ge=0.5)
+
+
+class ObservabilityConfig(BaseModel):
+    langfuse: LangfuseConfig = Field(default_factory=LangfuseConfig)
+
+
 class PluginsConfig(BaseModel):
     enabled: list[str] = Field(
         default_factory=lambda: ["system", "hoyo_query", "dps_calc", "hoyo_checkin"]
@@ -208,6 +226,7 @@ class Settings(BaseModel):
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     push_api: PushAPIConfig = Field(default_factory=PushAPIConfig)
     render: RenderConfig = Field(default_factory=RenderConfig)
+    observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
 
 

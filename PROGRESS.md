@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **79 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片与原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **87 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片与原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -84,6 +84,15 @@
   - 落地 **5 套高精高信息密度卡片模板**（`panel_list.html` `#面板`/`#角色面板`/`#面板列表` 紧凑 3 列高信息卡片、`character_detail.html` `#面板 <角色名>` 大立绘+半透明毛玻璃属性卡+真命座/天赋图标+伤害表、`calendar.html` `#日历` 13 天甘特图+官方活动横幅+星级头像天赋书矩阵、`artifact_detail.html` `#圣遗物` 5 件套深度副词条拆解与替换建议、`realtime_note.html` `#体力`/`#note` 树脂进度条+每日/周本/洞天/参量质变仪/派遣状态），升级 `query_player_panel` 与 `query_realtime_note` 自动通过 `_outbound_images` 附带高清卡片图并禁止 LLM 输出炸版 Markdown 表格。
   - 新增**原神全角色（1.0–7.x）精准伤害计算引擎** `src/ggmate/plugins/hoyo_query/damage.py` 与声明式全角色模型库 `damage_specs.py`：完整实现传统直伤/增幅/激化/剧变、**6.x 挪德卡莱月曜反应**（月感电/月绽放/月结晶，`6*EM/(EM+2000)`、无视防御与常规元素伤杯、可暴击）、**7.x 至冬星曜反应**（星超导/星扩散，极星辉域动态层数系数、双暴与擢升区）、Lv.91–100 等级曲线、治疗/护盾/拐力数值（含班尼特白字加攻、申鹤冰翎、云堇旗阵）与 37 套圣遗物/主流专武自动加成，**100% 覆盖全部 118 个内置角色**。
   - 客观审查与回归修复：修复 3 命天赋 `+3` 归属（优先 Enka `SkillOrder`+`ProudMap`，离线按 `C3_TALENT_SLOT` 精确区分 A/E/Q）、补齐 37 套 1.0–7.x 离线圣遗物表与 6.x 四星角色星级、清理未验证的 `UI_Talent_C_*` 死链、补解析 Enka 治疗加成（`fightPropMap["26"]`）与角色别名归一化；`tests/test_panel_render.py` 共 9 条用例全通过，并通过 5 张真实 Chromium 2× Retina 渲染图肉眼视觉核验。
+- **全链路 Langfuse v3+ 可观测性接入（待提交部署）**：
+  - 新增 `src/ggmate/core/observability.py`（`ObservabilityManager` + `ObservationHandle` + `sanitize_payload`）与 `src/ggmate/config.py` 中 `ObservabilityConfig` / `LangfuseConfig`（`pyproject.toml` 新增可选依赖 `observability = ["langfuse>=3.0.0"]`），支持未安装 SDK / 关闭开关零开销 No-Op、全链路异常静默隔离与关闭时带超时的 `flush()`/`shutdown()`。
+  - 在 `src/ggmate/agent/llm.py` 新增 `LLMUsage` 并扩展 `LLMResponse(model, usage)`，自动提取 OpenAI / MiniMax / DeepSeek 精确 `prompt_tokens`、`completion_tokens`、`cached_tokens`、`reasoning_tokens`。
+  - 全链路埋点覆盖：
+    - 主对话与快捷命令（`router.py` + `graph.py`）：按群聊 `group:{channel_id}` / 私聊 `private:{user_id}` 对齐 `session_id`，记录 `group_chat.evaluate`、`multimodal.preprocess`、`agent.load_memory`、`llm.chat`（多轮 Generation + 精确 Token）、`tool.*`（剥离 `_outbound_images` 字节流）、`agent.save_memory` 与 `#命令` 执行；群聊未触发回复的水群消息默认不建 Trace 防噪声。
+    - Parent-Child RAG 检索（`rag.py`）：`rag.search`（`retriever` 类型）分段计时 `embed_ms`、`store_search_ms`，记录子块命中数与晋升父文档（`doc_id`/`title`/`category`/`score`/`matched_child[:120]`）。
+    - 后台异步与定时任务（`memory.py` + `group_chat.py` + `main.py`）：私聊/群聊长回复摘要、150k 历史滚动压缩、定时新闻摘要通过 OTel 空上下文 + 独立 `trace_id` 启动 detached Trace，携带 `parent_trace_id` 与同一 `session_id` 回链主对话，不拉长主对话延迟。
+  - 安全与防膨胀：递归脱敏 `cookie`/`ltoken`/`stoken`/`secret`/`api_key`/`authorization`，剥离 `data:image/...;base64,...` 为占位符，超长字段按 `max_field_chars` 截断。
+  - 客观复审与测试：验证 `langfuse==5.4.0` `propagate_attributes` 顺序与 OTel detached Trace 隔离；`tests/test_observability.py` 共 8 条用例全通过（含真实 `langfuse` SDK + `InMemorySpanExporter` 烟雾测试），全量 `pytest` 87 passed、`ruff` 0 告警。
 
 ---
 

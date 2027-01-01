@@ -105,6 +105,7 @@ class RAGConfig(BaseModel):
     milvus_token: str = ""
     milvus_db_name: str = "default"
     milvus_collection: str = "ggmate_wiki"
+    milvus_hybrid_bm25: bool = True
     embedding_base_url: str = ""
     embedding_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"

@@ -454,6 +454,7 @@ class _FakeMilvusClient:
         data: list[list[float]],
         limit: int = 4,
         output_fields: list[str] | None = None,
+        **kwargs: Any,
     ) -> list[list[dict[str, Any]]]:
         col = self.collections.get(collection_name, {})
         query_vec = data[0]
@@ -472,6 +473,7 @@ class _FakeMilvusClient:
         filter: str,
         output_fields: list[str] | None = None,
         limit: int = 100,
+        **kwargs: Any,
     ) -> list[dict[str, Any]]:
         col = self.collections.get(collection_name, {})
         rows = list(col.values())
@@ -515,6 +517,9 @@ async def test_milvus_vector_store_crud_and_search() -> None:
     )
     assert info.doc_id == "doc_furina"
     assert fake_client.has_collection("test_wiki")
+    stored_row = next(iter(fake_client.collections["test_wiki"].values()))
+    assert "Furina Build Guide" in stored_row["search_text"]
+    assert "Golden Troupe" in stored_row["search_text"]
 
     docs = await kb.list_documents()
     assert len(docs) == 1

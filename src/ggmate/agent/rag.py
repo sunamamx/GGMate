@@ -282,6 +282,7 @@ class BaseVectorStore(ABC):
         self,
         query_embedding: list[float],
         top_k: int = 4,
+        query_text: str = "",
     ) -> list[SearchResult]:
         """Return top-k chunks ranked by similarity."""
 
@@ -319,7 +320,9 @@ class InMemoryVectorStore(BaseVectorStore):
         self,
         query_embedding: list[float],
         top_k: int = 4,
+        query_text: str = "",
     ) -> list[SearchResult]:
+        del query_text
         if top_k <= 0 or not self._chunks:
             return []
         scored: list[SearchResult] = []
@@ -421,7 +424,9 @@ class ChromaVectorStore(BaseVectorStore):
         self,
         query_embedding: list[float],
         top_k: int = 4,
+        query_text: str = "",
     ) -> list[SearchResult]:
+        del query_text
         if top_k <= 0:
             return []
         raw = await asyncio.to_thread(
@@ -610,7 +615,9 @@ class PgVectorStore(BaseVectorStore):
         self,
         query_embedding: list[float],
         top_k: int = 4,
+        query_text: str = "",
     ) -> list[SearchResult]:
+        del query_text
         if top_k <= 0:
             return []
         from sqlalchemy import text
@@ -689,7 +696,21 @@ class PgVectorStore(BaseVectorStore):
 
 
 class MilvusVectorStore(BaseVectorStore):
-    """Optional Milvus vector store (`[milvus]` extra), supporting Standalone and Milvus Lite."""
+    """Optional Milvus vector store (`[milvus]` extra), supporting Standalone and Milvus Lite.
+
+    When `hybrid_bm25=True` (default, requires Milvus 2.5+), collections are created with a
+    native BM25 full-text function (`chinese` analyzer) alongside the dense vector field, and
+    queries execute `hybrid_search` with `RRFRanker` fusion.
+    """
+
+    _OUTPUT_FIELDS = [
+        "doc_id",
+        "title",
+        "content",
+        "chunk_index",
+        "source",
+        "metadata_json",
+    ]
 
     def __init__(
         self,
@@ -699,6 +720,7 @@ class MilvusVectorStore(BaseVectorStore):
         db_name: str = "default",
         collection_name: str = "ggmate_wiki",
         dimension: int | None = None,
+        hybrid_bm25: bool = True,
         client: Any = None,
     ) -> None:
         self.uri = uri
@@ -706,6 +728,7 @@ class MilvusVectorStore(BaseVectorStore):
         self.db_name = db_name
         self.collection_name = collection_name
         self.dimension = dimension
+        self.hybrid_bm25 = hybrid_bm25 and not uri.endswith(".db")
         if client is not None:
             self._client = client
         else:
@@ -728,16 +751,67 @@ class MilvusVectorStore(BaseVectorStore):
         if self._collection_ready:
             return
         if not self._client.has_collection(self.collection_name):
-            self._client.create_collection(
-                collection_name=self.collection_name,
-                dimension=dimension,
-                primary_field_name="chunk_id",
-                id_type="string",
-                max_length=128,
-                vector_field_name="vector",
-                metric_type="COSINE",
-                auto_id=False,
-            )
+            if self.hybrid_bm25 and hasattr(self._client, "create_schema"):
+                from pymilvus import (  # type: ignore[import-not-found]
+                    DataType,
+                    Function,
+                    FunctionType,
+                )
+
+                schema = self._client.create_schema(auto_id=False, enable_dynamic_field=True)
+                schema.add_field("chunk_id", DataType.VARCHAR, is_primary=True, max_length=128)
+                schema.add_field("doc_id", DataType.VARCHAR, max_length=128)
+                schema.add_field("title", DataType.VARCHAR, max_length=512)
+                schema.add_field("content", DataType.VARCHAR, max_length=65535)
+                schema.add_field(
+                    "search_text",
+                    DataType.VARCHAR,
+                    max_length=65535,
+                    enable_analyzer=True,
+                    analyzer_params={"type": "chinese"},
+                )
+                schema.add_field("chunk_index", DataType.INT64)
+                schema.add_field("source", DataType.VARCHAR, max_length=512)
+                schema.add_field("metadata_json", DataType.VARCHAR, max_length=8192)
+                schema.add_field("vector", DataType.FLOAT_VECTOR, dim=dimension)
+                schema.add_field("sparse_vector", DataType.SPARSE_FLOAT_VECTOR)
+                schema.add_function(
+                    Function(
+                        name="bm25_fn",
+                        function_type=FunctionType.BM25,
+                        input_field_names=["search_text"],
+                        output_field_names=["sparse_vector"],
+                    )
+                )
+
+                index_params = self._client.prepare_index_params()
+                index_params.add_index(
+                    field_name="vector",
+                    index_type="AUTOINDEX",
+                    metric_type="COSINE",
+                )
+                index_params.add_index(
+                    field_name="sparse_vector",
+                    index_type="SPARSE_INVERTED_INDEX",
+                    metric_type="BM25",
+                )
+
+                self._client.create_collection(
+                    collection_name=self.collection_name,
+                    schema=schema,
+                    index_params=index_params,
+                )
+            else:
+                self._client.create_collection(
+                    collection_name=self.collection_name,
+                    dimension=dimension,
+                    primary_field_name="chunk_id",
+                    id_type="string",
+                    max_length=128,
+                    vector_field_name="vector",
+                    metric_type="COSINE",
+                    auto_id=False,
+                )
         self._collection_ready = True
 
     def _has_collection_sync(self) -> bool:
@@ -768,6 +842,7 @@ class MilvusVectorStore(BaseVectorStore):
                 "doc_id": c.doc_id,
                 "title": c.title,
                 "content": c.content,
+                "search_text": f"{c.title}\n{c.content}",
                 "chunk_index": c.chunk_index,
                 "source": c.source,
                 "metadata_json": json.dumps(c.metadata, ensure_ascii=False),
@@ -780,30 +855,68 @@ class MilvusVectorStore(BaseVectorStore):
             data=rows,
         )
 
+    def _search_sync(
+        self,
+        query_embedding: list[float],
+        top_k: int,
+        query_text: str,
+    ) -> list[Any]:
+        clean_text = query_text.strip()
+        if self.hybrid_bm25 and clean_text and hasattr(self._client, "hybrid_search"):
+            try:
+                from pymilvus import (  # type: ignore[import-not-found]
+                    AnnSearchRequest,
+                    RRFRanker,
+                )
+
+                candidate_k = max(top_k * 2, 10)
+                dense_req = AnnSearchRequest(
+                    data=[list(query_embedding)],
+                    anns_field="vector",
+                    param={"metric_type": "COSINE"},
+                    limit=candidate_k,
+                )
+                bm25_req = AnnSearchRequest(
+                    data=[clean_text],
+                    anns_field="sparse_vector",
+                    param={"metric_type": "BM25"},
+                    limit=candidate_k,
+                )
+                return self._client.hybrid_search(
+                    collection_name=self.collection_name,
+                    reqs=[dense_req, bm25_req],
+                    ranker=RRFRanker(k=60),
+                    limit=top_k,
+                    output_fields=self._OUTPUT_FIELDS,
+                    consistency_level="Strong",
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Milvus hybrid_search unavailable (%s); falling back to dense search.",
+                    exc,
+                )
+
+        return self._client.search(
+            collection_name=self.collection_name,
+            data=[list(query_embedding)],
+            anns_field="vector",
+            limit=top_k,
+            output_fields=self._OUTPUT_FIELDS,
+            consistency_level="Strong",
+        )
+
     async def search(
         self,
         query_embedding: list[float],
         top_k: int = 4,
+        query_text: str = "",
     ) -> list[SearchResult]:
         if top_k <= 0:
             return []
         if not await asyncio.to_thread(self._has_collection_sync):
             return []
 
-        raw = await asyncio.to_thread(
-            self._client.search,
-            collection_name=self.collection_name,
-            data=[list(query_embedding)],
-            limit=top_k,
-            output_fields=[
-                "doc_id",
-                "title",
-                "content",
-                "chunk_index",
-                "source",
-                "metadata_json",
-            ],
-        )
+        raw = await asyncio.to_thread(self._search_sync, query_embedding, top_k, query_text)
         hits = raw[0] if raw else []
         results: list[SearchResult] = []
         for hit in hits:
@@ -839,6 +952,7 @@ class MilvusVectorStore(BaseVectorStore):
             filter=expr,
             output_fields=["chunk_id"],
             limit=16384,
+            consistency_level="Strong",
         )
         if not existing:
             return 0
@@ -858,6 +972,7 @@ class MilvusVectorStore(BaseVectorStore):
             filter='chunk_id != ""',
             output_fields=["doc_id", "title", "source"],
             limit=16384,
+            consistency_level="Strong",
         )
         grouped: dict[str, dict[str, Any]] = {}
         for row in rows or []:
@@ -949,6 +1064,7 @@ class KnowledgeBase:
                     db_name=config.milvus_db_name,
                     collection_name=config.milvus_collection,
                     dimension=embedder.dimension or 1536,
+                    hybrid_bm25=config.milvus_hybrid_bm25,
                 )
             except Exception as exc:
                 logger.warning(
@@ -1042,7 +1158,7 @@ class KnowledgeBase:
             return []
         k = self.config.top_k if top_k is None else top_k
         query_vec = await self.embedder.embed_query(clean_query)
-        return await self.store.search(query_vec, top_k=k)
+        return await self.store.search(query_vec, top_k=k, query_text=clean_query)
 
 
 class KBSearchInput(BaseModel):

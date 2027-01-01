@@ -623,20 +623,66 @@ async def fetch_artifact_stories(
     return saved, failed
 
 
-async def fetch_worldview_pages(
+BWIKI_QUEST_CATEGORIES: dict[str, tuple[str, str, str]] = {
+    # target_name -> (BWIKI Category name, subfolder under genshin_quests, doc_subtype)
+    "archon_quests": ("魔神任务", "archon", "archon_quest"),
+    "world_quests": ("世界任务", "world", "world_quest"),
+    "story_quests": ("传说任务", "story", "story_quest"),
+}
+
+
+async def fetch_bwiki_category_titles(
     client: httpx.AsyncClient,
-    out_dir: Path,
+    category: str,
+    *,
+    delay: float = 0.4,
+    limit: int | None = None,
+) -> list[str]:
+    """List canonical namespace-0 page titles in a BWIKI category via MediaWiki API."""
+    titles: list[str] = []
+    cmcontinue: str | None = None
+    while True:
+        params: dict[str, str] = {
+            "action": "query",
+            "list": "categorymembers",
+            "cmtitle": f"Category:{category}",
+            "cmnamespace": "0",
+            "cmlimit": "500",
+            "format": "json",
+        }
+        if cmcontinue:
+            params["cmcontinue"] = cmcontinue
+        data = await fetch_json(client, BWIKI_API, params=params)
+        if not data:
+            break
+        members = (data.get("query") or {}).get("categorymembers") or []
+        for m in members:
+            t = str(m.get("title") or "").strip()
+            if t:
+                titles.append(t)
+                if limit is not None and len(titles) >= limit:
+                    return titles
+        cmcontinue = (data.get("continue") or {}).get("cmcontinue")
+        if not cmcontinue:
+            break
+        if delay > 0:
+            await asyncio.sleep(delay)
+    return titles
+
+
+async def fetch_bwiki_pages(
+    client: httpx.AsyncClient,
+    target_dir: Path,
+    titles: list[str],
     *,
     sem: asyncio.Semaphore,
-    pages: tuple[str, ...] = DEFAULT_WORLDVIEW_PAGES,
-    limit: int | None = None,
+    doc_subtype: str,
+    delay: float = 0.4,
     skip_existing: bool = False,
+    min_chars: int = 120,
 ) -> tuple[int, int]:
-    """Fetch curated Genshin Impact worldview & timeline articles from BWIKI."""
-    target_dir = out_dir / "genshin_lore"
+    """Fetch a list of BWIKI pages with polite rate limiting and save as Markdown."""
     target_dir.mkdir(parents=True, exist_ok=True)
-    titles = list(pages[:limit] if limit is not None else pages)
-
     saved = 0
     failed = 0
     fetched_at = datetime.now(UTC).strftime("%Y-%m-%d")
@@ -660,12 +706,14 @@ async def fetch_worldview_pages(
                     "format": "json",
                 },
             )
+            if delay > 0:
+                await asyncio.sleep(delay)
         if not data or "error" in data:
             return
         parsed = data.get("parse") or {}
         raw_html = (parsed.get("text") or {}).get("*", "")
         md_body = bwiki_html_to_markdown(raw_html)
-        if len(md_body) < 120:
+        if len(md_body) < min_chars:
             return
 
         resolved_title = str(parsed.get("title") or title).strip()
@@ -673,7 +721,7 @@ async def fetch_worldview_pages(
             {
                 "game": "genshin",
                 "category": "lore",
-                "doc_subtype": "worldview",
+                "doc_subtype": doc_subtype,
                 "entity_name": resolved_title,
                 "source": f"{BWIKI_WEB}{quote(resolved_title)}",
                 "fetched_at": fetched_at,
@@ -687,14 +735,73 @@ async def fetch_worldview_pages(
     return saved, failed
 
 
+async def fetch_worldview_pages(
+    client: httpx.AsyncClient,
+    out_dir: Path,
+    *,
+    sem: asyncio.Semaphore,
+    pages: tuple[str, ...] = DEFAULT_WORLDVIEW_PAGES,
+    limit: int | None = None,
+    delay: float = 0.4,
+    skip_existing: bool = False,
+) -> tuple[int, int]:
+    """Fetch curated Genshin Impact worldview & timeline articles from BWIKI."""
+    titles = list(pages[:limit] if limit is not None else pages)
+    return await fetch_bwiki_pages(
+        client,
+        out_dir / "genshin_lore",
+        titles,
+        sem=sem,
+        doc_subtype="worldview",
+        delay=delay,
+        skip_existing=skip_existing,
+    )
+
+
+async def fetch_bwiki_quests(
+    client: httpx.AsyncClient,
+    out_dir: Path,
+    quest_target: str,
+    *,
+    sem: asyncio.Semaphore,
+    limit: int | None = None,
+    delay: float = 0.4,
+    skip_existing: bool = False,
+) -> tuple[int, int]:
+    """Fetch Genshin Impact quest lore/dialogue pages from a BWIKI category."""
+    cat_name, subfolder, doc_subtype = BWIKI_QUEST_CATEGORIES[quest_target]
+    titles = await fetch_bwiki_category_titles(client, cat_name, delay=delay, limit=limit)
+    if not titles:
+        return 0, 1
+    return await fetch_bwiki_pages(
+        client,
+        out_dir / "genshin_quests" / subfolder,
+        titles,
+        sem=sem,
+        doc_subtype=doc_subtype,
+        delay=delay,
+        skip_existing=skip_existing,
+    )
+
+
 async def run(args: argparse.Namespace) -> int:
     out_dir = Path(args.out)
     sem = asyncio.Semaphore(max(1, args.concurrency))
-    targets = (
-        ("books", "avatars", "weapons", "artifacts", "worldview")
-        if args.target == "all"
-        else (args.target,)
-    )
+    bwiki_sem = asyncio.Semaphore(min(2, max(1, args.concurrency)))
+    if args.target == "all":
+        targets: tuple[str, ...] = (
+            "books",
+            "avatars",
+            "weapons",
+            "artifacts",
+            "worldview",
+            "archon_quests",
+            "world_quests",
+        )
+    elif args.target == "quests":
+        targets = ("archon_quests", "world_quests", "story_quests")
+    else:
+        targets = (args.target,)
 
     total_saved = 0
     total_failed = 0
@@ -722,7 +829,22 @@ async def run(args: argparse.Namespace) -> int:
                 )
             elif t == "worldview":
                 s, f = await fetch_worldview_pages(
-                    client, out_dir, sem=sem, limit=args.limit, skip_existing=args.skip_existing
+                    client,
+                    out_dir,
+                    sem=bwiki_sem,
+                    limit=args.limit,
+                    delay=args.bwiki_delay,
+                    skip_existing=args.skip_existing,
+                )
+            elif t in BWIKI_QUEST_CATEGORIES:
+                s, f = await fetch_bwiki_quests(
+                    client,
+                    out_dir,
+                    t,
+                    sem=bwiki_sem,
+                    limit=args.limit,
+                    delay=args.bwiki_delay,
+                    skip_existing=args.skip_existing,
                 )
             else:
                 continue
@@ -738,13 +860,30 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Fetch Genshin Impact books, stories, and lore.")
     parser.add_argument(
         "--target",
-        choices=("all", "books", "avatars", "weapons", "artifacts", "worldview"),
+        choices=(
+            "all",
+            "books",
+            "avatars",
+            "weapons",
+            "artifacts",
+            "worldview",
+            "archon_quests",
+            "world_quests",
+            "story_quests",
+            "quests",
+        ),
         default="all",
         help="Which lore category to fetch",
     )
     parser.add_argument("--out", default="data/kb", help="Output KB root directory")
     parser.add_argument("--limit", type=int, default=None, help="Limit items per target (for testing)")
     parser.add_argument("--concurrency", type=int, default=6, help="Max concurrent HTTP requests")
+    parser.add_argument(
+        "--bwiki-delay",
+        type=float,
+        default=0.4,
+        help="Polite per-request delay in seconds for BWIKI API calls",
+    )
     parser.add_argument(
         "--skip-existing",
         action="store_true",

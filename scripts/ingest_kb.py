@@ -30,12 +30,14 @@ SUPPORTED_SUFFIXES = {".md", ".markdown", ".txt", ".pdf"}
 
 DIR_DEFAULTS: dict[str, tuple[str, str]] = {
     "genshin": ("genshin", "guide"),
+    "genshin_mechanics": ("genshin", "mechanics"),
     "genshin_materials": ("genshin", "materials"),
     "genshin_weapons": ("genshin", "weapon"),
     "genshin_artifacts": ("genshin", "artifact"),
     "genshin_books": ("genshin", "book"),
     "genshin_stories": ("genshin", "story"),
     "genshin_lore": ("genshin", "lore"),
+    "genshin_quests": ("genshin", "lore"),
     "genshin_analysis": ("genshin", "lore_analysis"),
     "hsr": ("hsr", "guide"),
     "hsr_miyoushe": ("hsr", "guide"),

@@ -223,3 +223,75 @@ def test_fetch_miyoushe_lore_delta_and_filtering() -> None:
     assert [c.post_id for c in kept] == ["1", "5"]
     assert kept[0].likes == 300
 
+
+def test_fetch_genshin_mechanics_cleaning_and_filtering() -> None:
+    from ggmate.agent.rag import GAMEPLAY_CATEGORIES, LORE_CATEGORIES
+
+    assert "mechanics" in GAMEPLAY_CATEGORIES
+    assert "mechanics" not in LORE_CATEGORIES
+
+    mod = _load_script_module("fetch_genshin_mechanics.py")
+
+    raw_mdx = (
+        "---\n"
+        'title: "Internal Cooldown"\n'
+        "---\n"
+        "import Tabs from '@theme/Tabs';\n"
+        "<!-- comment -->\n"
+        "<Tabs>\n"
+        '<TabItem value="std" label="Standard ICD">\n'
+        "Standard ICD is 2.5s or 3 hits.<br/>\n"
+        ":::note Important\n"
+        "Applies per target.\n"
+        ":::\n"
+        "![diagram](./icd.png)\n"
+        "</TabItem>\n"
+        "</Tabs>\n"
+    )
+    title, body = mod.clean_docusaurus_markdown(raw_mdx)
+    assert title == "Internal Cooldown"
+    assert "import Tabs" not in body
+    assert "<!-- comment -->" not in body
+    assert "### Standard ICD" in body
+    assert "**[NOTE] Important**" in body
+    assert "Standard ICD is 2.5s or 3 hits." in body
+    assert "icd.png" not in body
+
+    paths = [
+        "docs/README.md",
+        "docs/theorycrafting.md",
+        "docs/combat-mechanics/icd.md",
+        "docs/characters/pyro/hu-tao.md",
+        "docs/evidence/characters/pyro/hu-tao.md",
+        "static/img/logo.png",
+    ]
+    default_sel = mod.filter_kqm_tree_paths(paths, include_evidence=False)
+    assert default_sel == [
+        ("characters", "characters/pyro/hu-tao.md"),
+        ("combat-mechanics", "combat-mechanics/icd.md"),
+        ("general", "theorycrafting.md"),
+    ]
+    with_ev = mod.filter_kqm_tree_paths(paths, include_evidence=True)
+    assert any(sec == "evidence" for sec, _ in with_ev)
+
+    guide_html = (
+        '<html><body><nav>Site Menu</nav>'
+        '<article><h1 class="entry-title">Furina Quick Guide</h1>'
+        '<div class="entry-content">'
+        '<div class="ez-toc-container">Table of Contents</div>'
+        '<h2>Artifacts</h2><p>4pc Golden Troupe is her best set.</p>'
+        '<table><tr><th>Stat</th><th>Value</th></tr>'
+        '<tr><td>ER</td><td>160-200%</td></tr></table>'
+        '</div><footer>Footer noise</footer></article></body></html>'
+    )
+    g_title, g_body = mod.kqm_guide_html_to_markdown(guide_html)
+    assert g_title == "Furina Quick Guide"
+    assert "Site Menu" not in g_body
+    assert "Table of Contents" not in g_body
+    assert "Footer noise" not in g_body
+    assert "## Artifacts" in g_body
+    assert "4pc Golden Troupe is her best set." in g_body
+    assert "| ER | 160-200% |" in g_body
+
+
+

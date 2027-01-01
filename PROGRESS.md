@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **62 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、RAG 分域分类过滤与叙事长切块、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **63 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、RAG 分域分类过滤与叙事长切块、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：

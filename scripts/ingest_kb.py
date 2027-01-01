@@ -217,6 +217,7 @@ async def reindex_from_pg(
     doc_store: KBDocumentStore,
     *,
     limit: int | None = None,
+    recreate_milvus: bool = False,
 ) -> SyncStats:
     """Rebuild vector store chunks directly from canonical PG `kb_documents` rows."""
     t0 = time.perf_counter()
@@ -225,6 +226,10 @@ async def reindex_from_pg(
     if limit is not None:
         records = records[:limit]
     stats.scanned = len(records)
+
+    if recreate_milvus and hasattr(kb.store, "reset_collection"):
+        logger.info("Resetting Milvus collection before full reindex from PG...")
+        await kb.store.reset_collection()
 
     for idx, rec in enumerate(records, start=1):
         try:
@@ -236,7 +241,7 @@ async def reindex_from_pg(
                 metadata=rec.metadata,
                 raw_content=rec.raw_content,
                 content_hash=rec.content_hash,
-                replace=True,
+                replace=not recreate_milvus,
             )
             stats.updated += 1
             stats.chunks += info.chunk_count
@@ -260,6 +265,9 @@ async def _run(args: argparse.Namespace) -> int:
     cfg = load_settings(args.config) if args.config else load_settings()
     if not cfg.rag.enabled:
         logger.warning("cfg.rag.enabled is False; continuing anyway for manual ingestion.")
+    if args.embedding_base_url:
+        logger.info("Overriding embedding_base_url -> %s", args.embedding_base_url)
+        cfg.rag.embedding_base_url = args.embedding_base_url
 
     db = Database(cfg.storage.database_url)
     await db.init_db()
@@ -274,7 +282,12 @@ async def _run(args: argparse.Namespace) -> int:
 
     try:
         if args.reindex_from_pg:
-            stats = await reindex_from_pg(kb, doc_store, limit=args.limit)
+            stats = await reindex_from_pg(
+                kb,
+                doc_store,
+                limit=args.limit,
+                recreate_milvus=args.recreate_milvus,
+            )
         else:
             root_dir = Path(args.dir).resolve()
             if not root_dir.exists():
@@ -319,6 +332,16 @@ def main() -> int:
         "--reindex-from-pg",
         action="store_true",
         help="Rebuild vector store chunks directly from PG kb_documents",
+    )
+    parser.add_argument(
+        "--recreate-milvus",
+        action="store_true",
+        help="Drop and recreate Milvus collection before --reindex-from-pg",
+    )
+    parser.add_argument(
+        "--embedding-base-url",
+        default=None,
+        help="Override rag.embedding_base_url for this run (e.g. temporary dGPU endpoint)",
     )
     args = parser.parse_args()
 

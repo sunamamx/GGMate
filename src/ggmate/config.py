@@ -126,6 +126,11 @@ class RAGConfig(BaseModel):
     embedding_dimension: int = 0
     chunk_size: int = 500
     chunk_overlap: int = 50
+    parent_child_enabled: bool = True
+    parent_chunk_size: int = 1000
+    parent_chunk_overlap: int = 120
+    child_chunk_size: int = 280
+    child_chunk_overlap: int = 50
     top_k: int = 4
     image_dir: str = "./data/kb_images"
 
@@ -160,6 +165,16 @@ class PushAPIConfig(BaseModel):
     token: str = ""
 
 
+class RenderConfig(BaseModel):
+    enabled: bool = True
+    assets_dir: str = "./data/render_assets"
+    meta_dir: str = "./data/meta"
+    device_scale_factor: float = 2.0
+    max_concurrency: int = 2
+    idle_timeout_seconds: int = 300
+    timeout_ms: int = 15000
+
+
 class PluginsConfig(BaseModel):
     enabled: list[str] = Field(
         default_factory=lambda: ["system", "hoyo_query", "dps_calc", "hoyo_checkin"]
@@ -167,6 +182,7 @@ class PluginsConfig(BaseModel):
     hoyo_query: dict[str, Any] = Field(
         default_factory=lambda: {
             "enka_base_url": "https://enka.network",
+            "enka_fallback_urls": ["https://profile.microgg.cn"],
             "cache_ttl_seconds": 180,
         }
     )
@@ -184,6 +200,7 @@ class Settings(BaseModel):
     multimodal: MultimodalConfig = Field(default_factory=MultimodalConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     push_api: PushAPIConfig = Field(default_factory=PushAPIConfig)
+    render: RenderConfig = Field(default_factory=RenderConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
 
 

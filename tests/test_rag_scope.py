@@ -39,7 +39,12 @@ async def test_kb_scope_and_game_filtering_isolates_gameplay_and_lore() -> None:
     kb = KnowledgeBase(
         store=InMemoryVectorStore(),
         embedder=HashEmbedder(dimension=128),
-        config=RAGConfig(chunk_size=300, chunk_overlap=30, top_k=5),
+        config=RAGConfig(
+            chunk_size=300,
+            chunk_overlap=30,
+            parent_child_enabled=False,
+            top_k=5,
+        ),
     )
 
     await kb.add_text(
@@ -85,7 +90,12 @@ async def test_narrative_categories_use_larger_chunk_size_and_plugin_tags_analys
     kb = KnowledgeBase(
         store=InMemoryVectorStore(),
         embedder=HashEmbedder(dimension=128),
-        config=RAGConfig(chunk_size=300, chunk_overlap=30, top_k=5),
+        config=RAGConfig(
+            chunk_size=300,
+            chunk_overlap=30,
+            parent_child_enabled=False,
+            top_k=5,
+        ),
     )
 
     # 700-char narrative text fits in a single chunk (>= 850) for 'book',
@@ -292,6 +302,45 @@ def test_fetch_genshin_mechanics_cleaning_and_filtering() -> None:
     assert "## Artifacts" in g_body
     assert "4pc Golden Troupe is her best set." in g_body
     assert "| ER | 160-200% |" in g_body
+
+
+@pytest.mark.asyncio
+async def test_parent_child_chunking_promotion_and_dedup() -> None:
+    cfg = RAGConfig(
+        backend="memory",
+        parent_child_enabled=True,
+        parent_chunk_size=1000,
+        parent_chunk_overlap=100,
+        child_chunk_size=220,
+        child_chunk_overlap=40,
+        top_k=3,
+    )
+    kb = KnowledgeBase(store=InMemoryVectorStore(), embedder=HashEmbedder(), config=cfg)
+
+    long_story = (
+        "## 水仙十字结社起源\n"
+        + ("雷内在自然哲学学院推导出世界式，预言第二次涨水期将吞没枫丹。" * 8)
+        + "\n雅各布吸收了深渊与厄里那斯血肉获得了超越凡人的力量。\n"
+        + ("阿兰与玛丽安走上了截然不同的道路，最终在废墟中留下了传奇。" * 8)
+    )
+    info = await kb.add_text(
+        "水仙十字院秘史",
+        long_story,
+        doc_id="lore_narcissus",
+        metadata={"game": "genshin", "category": "lore"},
+    )
+    # Single parent (~700-900 chars) split into multiple focused children
+    assert info.chunk_count >= 3
+
+    hits = await kb.search("雅各布 厄里那斯血肉", top_k=3, scope="lore", game="genshin")
+    # Deduplicated to the single unique parent, promoted to full parent text
+    assert len(hits) == 1
+    assert "雷内在自然哲学学院推导出世界式" in hits[0].chunk.content
+    assert "雅各布吸收了深渊与厄里那斯血肉" in hits[0].chunk.content
+    assert "阿兰与玛丽安" in hits[0].chunk.content
+    assert "matched_child" in hits[0].chunk.metadata
+    assert "parent_content" not in hits[0].chunk.metadata
+
 
 
 

@@ -1009,6 +1009,15 @@ class MilvusVectorStore(BaseVectorStore):
             self._collection_ready = True
         return exists
 
+    async def reset_collection(self) -> None:
+        """Drop the Milvus collection so a full rebuild starts cleanly without stale chunks."""
+        def _drop() -> None:
+            if self._client.has_collection(self.collection_name):
+                self._client.drop_collection(self.collection_name)
+            self._collection_ready = False
+
+        await asyncio.to_thread(_drop)
+
     async def upsert(
         self,
         chunks: list[DocumentChunk],
@@ -1024,6 +1033,17 @@ class MilvusVectorStore(BaseVectorStore):
 
         rows = []
         for c, vec in zip(chunks, embeddings, strict=True):
+            meta_copy = dict(c.metadata)
+            meta_json = json.dumps(meta_copy, ensure_ascii=False)
+            if len(meta_json.encode("utf-8")) > 8000 and isinstance(
+                meta_copy.get("parent_content"), str
+            ):
+                # Trim parent_content safely to stay under Milvus 8192-byte VARCHAR limit
+                pc = meta_copy["parent_content"]
+                while len(meta_json.encode("utf-8")) > 7800 and len(pc) > 200:
+                    pc = pc[: int(len(pc) * 0.85)]
+                    meta_copy["parent_content"] = pc
+                    meta_json = json.dumps(meta_copy, ensure_ascii=False)
             row: dict[str, Any] = {
                 "chunk_id": c.chunk_id,
                 "vector": list(vec),
@@ -1033,7 +1053,7 @@ class MilvusVectorStore(BaseVectorStore):
                 "search_text": f"{c.title}\n{c.content}",
                 "chunk_index": c.chunk_index,
                 "source": c.source,
-                "metadata_json": json.dumps(c.metadata, ensure_ascii=False),
+                "metadata_json": meta_json,
             }
             for key in ("game", "category", "entity_name", "section"):
                 val = c.metadata.get(key)
@@ -1308,19 +1328,33 @@ class KnowledgeBase:
                 merged_meta["entity_name"] = entity
 
         cat = str(merged_meta.get("category", "")).strip().lower()
-        if cat in NARRATIVE_CATEGORIES:
-            eff_chunk_size = max(self.config.chunk_size, 850)
-            eff_chunk_overlap = max(self.config.chunk_overlap, 100)
+        use_parent_child = bool(self.config.parent_child_enabled)
+        if use_parent_child:
+            if cat in NARRATIVE_CATEGORIES:
+                parent_size = max(self.config.parent_chunk_size, 1000)
+                parent_overlap = max(self.config.parent_chunk_overlap, 120)
+            else:
+                parent_size = max(self.config.chunk_size, 750)
+                parent_overlap = max(self.config.chunk_overlap, 80)
+            parent_sections = chunk_markdown(
+                body,
+                chunk_size=parent_size,
+                chunk_overlap=min(parent_overlap, max(0, parent_size // 4)),
+            )
         else:
-            eff_chunk_size = self.config.chunk_size
-            eff_chunk_overlap = self.config.chunk_overlap
+            if cat in NARRATIVE_CATEGORIES:
+                eff_chunk_size = max(self.config.chunk_size, 850)
+                eff_chunk_overlap = max(self.config.chunk_overlap, 100)
+            else:
+                eff_chunk_size = self.config.chunk_size
+                eff_chunk_overlap = self.config.chunk_overlap
+            parent_sections = chunk_markdown(
+                body,
+                chunk_size=eff_chunk_size,
+                chunk_overlap=eff_chunk_overlap,
+            )
 
-        section_chunks = chunk_markdown(
-            body,
-            chunk_size=eff_chunk_size,
-            chunk_overlap=eff_chunk_overlap,
-        )
-        if not section_chunks:
+        if not parent_sections:
             raise ValueError("Document content must not be empty")
 
         resolved_doc_id = doc_id or uuid4().hex[:12]
@@ -1328,21 +1362,62 @@ class KnowledgeBase:
             await self.store.delete_document(resolved_doc_id)
 
         chunks: list[DocumentChunk] = []
-        for idx, (section, piece) in enumerate(section_chunks):
-            chunk_meta = dict(merged_meta)
-            if section:
-                chunk_meta["section"] = section
-            chunks.append(
-                DocumentChunk(
-                    chunk_id=f"{resolved_doc_id}:{idx}",
-                    doc_id=resolved_doc_id,
-                    title=clean_title,
-                    content=piece,
-                    chunk_index=idx,
-                    source=source,
-                    metadata=chunk_meta,
+        child_size = max(120, self.config.child_chunk_size)
+        child_overlap = min(max(0, self.config.child_chunk_overlap), child_size // 3)
+        chunk_idx = 0
+
+        for p_idx, (section, parent_text) in enumerate(parent_sections):
+            parent_id = f"{resolved_doc_id}:p{p_idx}"
+            if use_parent_child and len(parent_text) > child_size + 80:
+                prefix = f"【{section}】\n" if section else ""
+                inner_text = (
+                    parent_text[len(prefix) :]
+                    if prefix and parent_text.startswith(prefix)
+                    else parent_text
                 )
-            )
+                sub_max = max(100, child_size - len(prefix))
+                sub_overlap = min(child_overlap, max(0, sub_max // 3))
+                child_pieces = chunk_text(
+                    inner_text,
+                    chunk_size=sub_max,
+                    chunk_overlap=sub_overlap,
+                )
+                capped_parent = parent_text[:1800]
+                for piece in child_pieces:
+                    child_text = f"{prefix}{piece}" if prefix else piece
+                    chunk_meta = dict(merged_meta)
+                    if section:
+                        chunk_meta["section"] = section
+                    chunk_meta["parent_id"] = parent_id
+                    chunk_meta["parent_content"] = capped_parent
+                    chunks.append(
+                        DocumentChunk(
+                            chunk_id=f"{resolved_doc_id}:{chunk_idx}",
+                            doc_id=resolved_doc_id,
+                            title=clean_title,
+                            content=child_text,
+                            chunk_index=chunk_idx,
+                            source=source,
+                            metadata=chunk_meta,
+                        )
+                    )
+                    chunk_idx += 1
+            else:
+                chunk_meta = dict(merged_meta)
+                if section:
+                    chunk_meta["section"] = section
+                chunks.append(
+                    DocumentChunk(
+                        chunk_id=f"{resolved_doc_id}:{chunk_idx}",
+                        doc_id=resolved_doc_id,
+                        title=clean_title,
+                        content=parent_text,
+                        chunk_index=chunk_idx,
+                        source=source,
+                        metadata=chunk_meta,
+                    )
+                )
+                chunk_idx += 1
         # Embed title + content together so title keywords boost retrieval recall.
         embed_inputs = [f"{clean_title}\n{c.content}" for c in chunks]
         embeddings = await self.embedder.embed_texts(embed_inputs)
@@ -1444,12 +1519,48 @@ class KnowledgeBase:
             if mapped:
                 filters["categories"] = list(mapped)
         query_vec = await self.embedder.embed_query(clean_query)
-        return await self.store.search(
+        fetch_k = min(max(k * 3, 12), 40) if self.config.parent_child_enabled else k
+        raw_hits = await self.store.search(
             query_vec,
-            top_k=k,
+            top_k=fetch_k,
             query_text=clean_query,
             filters=filters or None,
         )
+        if not self.config.parent_child_enabled:
+            return raw_hits[:k]
+
+        promoted: list[SearchResult] = []
+        seen_parents: set[str] = set()
+        for hit in raw_hits:
+            parent_id = str(hit.chunk.metadata.get("parent_id") or "")
+            dedup_key = parent_id or hit.chunk.chunk_id
+            if dedup_key in seen_parents:
+                continue
+            seen_parents.add(dedup_key)
+
+            parent_content = hit.chunk.metadata.get("parent_content")
+            if isinstance(parent_content, str) and parent_content.strip():
+                clean_meta = {
+                    mk: mv
+                    for mk, mv in hit.chunk.metadata.items()
+                    if mk != "parent_content"
+                }
+                clean_meta["matched_child"] = hit.chunk.content
+                promoted_chunk = DocumentChunk(
+                    chunk_id=hit.chunk.chunk_id,
+                    doc_id=hit.chunk.doc_id,
+                    title=hit.chunk.title,
+                    content=parent_content,
+                    chunk_index=hit.chunk.chunk_index,
+                    source=hit.chunk.source,
+                    metadata=clean_meta,
+                )
+                promoted.append(SearchResult(chunk=promoted_chunk, score=hit.score))
+            else:
+                promoted.append(hit)
+            if len(promoted) >= k:
+                break
+        return promoted
 
 
 class KBSearchInput(BaseModel):

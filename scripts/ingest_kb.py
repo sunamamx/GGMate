@@ -33,11 +33,18 @@ DIR_DEFAULTS: dict[str, tuple[str, str]] = {
     "genshin_materials": ("genshin", "materials"),
     "genshin_weapons": ("genshin", "weapon"),
     "genshin_artifacts": ("genshin", "artifact"),
+    "genshin_books": ("genshin", "book"),
+    "genshin_stories": ("genshin", "story"),
+    "genshin_lore": ("genshin", "lore"),
+    "genshin_analysis": ("genshin", "lore_analysis"),
     "hsr": ("hsr", "guide"),
     "hsr_miyoushe": ("hsr", "guide"),
     "hsr_materials": ("hsr", "materials"),
     "hsr_lightcones": ("hsr", "lightcone"),
     "hsr_relics": ("hsr", "relic"),
+    "hsr_books": ("hsr", "book"),
+    "hsr_stories": ("hsr", "story"),
+    "hsr_lore": ("hsr", "lore"),
     "custom": ("", "custom"),
 }
 

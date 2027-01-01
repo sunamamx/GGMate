@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **57 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **62 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、RAG 分域分类过滤与叙事长切块、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -64,6 +64,10 @@
   - 将默认主命令前缀调整为 `#`（仍向下兼容 `/` 与 `!`），统一更新所有内置插件的 `#help` 菜单与用法提示文案。
   - 新增 `src/ggmate/core/group_chat.py`（`GroupChatManager` + `GroupChatPlugin`），落地**群聊旁听记忆**（每群缓存最近 20 条记录）、**3 态主动闲聊状态机**（`IDLE` 默认 `0.3` 概率触发 → `ACTIVE` 5 分钟自由聊 → `COOLDOWN` 2 分钟冷却；`@` 优先并激活自由聊）、**两层防键政围栏**（敏感词硬拦截 + 旁听历史过滤 + Prompt 红线与 `[SKIP]` 静默跳过）、**引用计数并发防抢答锁**与管理员热开关 `#chat on|off|status`。
   - 修复 `OneBotV11Adapter` 反向 WebSocket 接收循环阻塞问题，改为非阻塞任务派发，避免机器人思考期间积压的群消息在回复后连环刷屏；新增 `tests/test_group_chat.py`（5 条用例）。
+- **RAG 分域检索与原神世界观/书籍/故事库（待提交部署）**：
+  - 为 `BaseVectorStore` / `InMemoryVectorStore` / `ChromaVectorStore` / `PgVectorStore` / `MilvusVectorStore`（支持 `hybrid_search` 与 `search` 动态标量 `expr` 过滤）和 `KnowledgeBase.search` 新增 `scope`（`gameplay` / `lore` / `all`）与 `game` 过滤，隔离攻略数值与世界观/书籍考据，防止跨领域召回污染；`kb_search` 工具支持按意图自动路由，并对 `lore_analysis` 自动标注 `[社区考据/非官方实锤]`。
+  - 为叙事类文档（`book` / `story` / `lore` / `lore_analysis`）启用自适应长切块（`chunk_size >= 850`、`overlap >= 100`）；更新 `scripts/ingest_kb.py` 目录映射。
+  - 新增 `scripts/fetch_genshin_lore.py`，支持零认证批量抓取原神全量游戏内书籍（Yatta API，625 本）、角色故事（140 角色）、武器故事（282 把）、圣遗物 5 件套故事（65 套）及 BWIKI 北陆图书馆世界观/编年史词条；新增 `scripts/fetch_miyoushe_lore.py`，支持从米游社 `#考据` 话题、原学关键词与指定作者 UID 抓取社区考据帖（含热度/时效/字数/非考据标题四道过滤与 Quill Delta 转 Markdown），以 `category: lore_analysis` 独立入库；新增 `tests/test_rag_scope.py`（5 条用例）。
 
 ---
 

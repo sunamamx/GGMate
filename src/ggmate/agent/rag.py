@@ -13,7 +13,7 @@ import re
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
@@ -30,6 +30,71 @@ logger = logging.getLogger(__name__)
 _WORD_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]+", re.IGNORECASE)
 _FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+
+GAMEPLAY_CATEGORIES: tuple[str, ...] = (
+    "guide",
+    "materials",
+    "weapon",
+    "artifact",
+    "lightcone",
+    "relic",
+    "custom",
+    "general",
+)
+LORE_CATEGORIES: tuple[str, ...] = (
+    "book",
+    "story",
+    "lore",
+    "lore_analysis",
+)
+NARRATIVE_CATEGORIES: frozenset[str] = frozenset(LORE_CATEGORIES)
+SCOPE_TO_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "gameplay": GAMEPLAY_CATEGORIES,
+    "lore": LORE_CATEGORIES,
+}
+_SAFE_FILTER_VALUE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _matches_filters(metadata: dict[str, Any], filters: dict[str, Any] | None) -> bool:
+    if not filters:
+        return True
+    game = filters.get("game")
+    if (
+        isinstance(game, str)
+        and game
+        and str(metadata.get("game", "")).strip().lower() != game.strip().lower()
+    ):
+        return False
+    categories = filters.get("categories")
+    if categories:
+        allowed = {str(c).strip().lower() for c in categories if str(c).strip()}
+        if allowed:
+            cat = str(metadata.get("category", "")).strip().lower()
+            if cat not in allowed:
+                return False
+    return True
+
+
+def _build_milvus_filter(filters: dict[str, Any] | None) -> str:
+    if not filters:
+        return ""
+    clauses: list[str] = []
+    game = filters.get("game")
+    if isinstance(game, str) and game.strip():
+        clean_game = game.strip().lower()
+        if _SAFE_FILTER_VALUE_RE.fullmatch(clean_game):
+            clauses.append(f'game == "{clean_game}"')
+    categories = filters.get("categories")
+    if categories:
+        clean_cats = [
+            str(c).strip().lower()
+            for c in categories
+            if _SAFE_FILTER_VALUE_RE.fullmatch(str(c).strip().lower())
+        ]
+        if clean_cats:
+            quoted = ", ".join(f'"{c}"' for c in clean_cats)
+            clauses.append(f"category in [{quoted}]")
+    return " and ".join(clauses)
 
 
 def parse_markdown_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -388,6 +453,7 @@ class BaseVectorStore(ABC):
         query_embedding: list[float],
         top_k: int = 4,
         query_text: str = "",
+        filters: dict[str, Any] | None = None,
     ) -> list[SearchResult]:
         """Return top-k chunks ranked by similarity."""
 
@@ -426,12 +492,15 @@ class InMemoryVectorStore(BaseVectorStore):
         query_embedding: list[float],
         top_k: int = 4,
         query_text: str = "",
+        filters: dict[str, Any] | None = None,
     ) -> list[SearchResult]:
         del query_text
         if top_k <= 0 or not self._chunks:
             return []
         scored: list[SearchResult] = []
         for chunk_id, chunk in self._chunks.items():
+            if not _matches_filters(chunk.metadata, filters):
+                continue
             vec = self._vectors.get(chunk_id)
             if vec is None:
                 continue
@@ -530,14 +599,16 @@ class ChromaVectorStore(BaseVectorStore):
         query_embedding: list[float],
         top_k: int = 4,
         query_text: str = "",
+        filters: dict[str, Any] | None = None,
     ) -> list[SearchResult]:
         del query_text
         if top_k <= 0:
             return []
+        fetch_k = top_k * 4 if filters else top_k
         raw = await asyncio.to_thread(
             self._collection.query,
             query_embeddings=[query_embedding],
-            n_results=top_k,
+            n_results=fetch_k,
             include=["documents", "metadatas", "distances"],
         )
         ids_list = (raw.get("ids") or [[]])[0]
@@ -557,6 +628,8 @@ class ChromaVectorStore(BaseVectorStore):
                     extra_meta = json.loads(raw_meta_json)
                 except json.JSONDecodeError:
                     extra_meta = {}
+            if not _matches_filters(extra_meta, filters):
+                continue
             chunk = DocumentChunk(
                 chunk_id=str(cid),
                 doc_id=str(meta.get("doc_id", "")),
@@ -568,6 +641,8 @@ class ChromaVectorStore(BaseVectorStore):
             )
             score = round(1.0 - float(dist), 6) if dist is not None else 0.0
             results.append(SearchResult(chunk=chunk, score=score))
+            if len(results) >= top_k:
+                break
         return results
 
     async def delete_document(self, doc_id: str) -> int:
@@ -721,12 +796,14 @@ class PgVectorStore(BaseVectorStore):
         query_embedding: list[float],
         top_k: int = 4,
         query_text: str = "",
+        filters: dict[str, Any] | None = None,
     ) -> list[SearchResult]:
         del query_text
         if top_k <= 0:
             return []
         from sqlalchemy import text
 
+        fetch_k = int(top_k) * 4 if filters else int(top_k)
         stmt = text(
             f"""
             SELECT
@@ -741,7 +818,7 @@ class PgVectorStore(BaseVectorStore):
             rows = (
                 await conn.execute(
                     stmt,
-                    {"qvec": self._vec_literal(query_embedding), "top_k": int(top_k)},
+                    {"qvec": self._vec_literal(query_embedding), "top_k": fetch_k},
                 )
             ).mappings().all()
 
@@ -753,6 +830,8 @@ class PgVectorStore(BaseVectorStore):
                 extra_meta = json.loads(raw_json)
             except json.JSONDecodeError:
                 extra_meta = {}
+            if not _matches_filters(extra_meta, filters):
+                continue
             chunk = DocumentChunk(
                 chunk_id=str(row["chunk_id"]),
                 doc_id=str(row["doc_id"]),
@@ -763,6 +842,8 @@ class PgVectorStore(BaseVectorStore):
                 metadata=extra_meta,
             )
             results.append(SearchResult(chunk=chunk, score=round(float(row["score"]), 6)))
+            if len(results) >= top_k:
+                break
         return results
 
     async def delete_document(self, doc_id: str) -> int:
@@ -969,6 +1050,7 @@ class MilvusVectorStore(BaseVectorStore):
         query_embedding: list[float],
         top_k: int,
         query_text: str,
+        filter_expr: str = "",
     ) -> list[Any]:
         clean_text = query_text.strip()
         if self.hybrid_bm25 and clean_text and hasattr(self._client, "hybrid_search"):
@@ -979,18 +1061,23 @@ class MilvusVectorStore(BaseVectorStore):
                 )
 
                 candidate_k = max(top_k * 2, 10)
-                dense_req = AnnSearchRequest(
-                    data=[list(query_embedding)],
-                    anns_field="vector",
-                    param={"metric_type": "COSINE"},
-                    limit=candidate_k,
-                )
-                bm25_req = AnnSearchRequest(
-                    data=[clean_text],
-                    anns_field="sparse_vector",
-                    param={"metric_type": "BM25"},
-                    limit=candidate_k,
-                )
+                dense_kwargs: dict[str, Any] = {
+                    "data": [list(query_embedding)],
+                    "anns_field": "vector",
+                    "param": {"metric_type": "COSINE"},
+                    "limit": candidate_k,
+                }
+                bm25_kwargs: dict[str, Any] = {
+                    "data": [clean_text],
+                    "anns_field": "sparse_vector",
+                    "param": {"metric_type": "BM25"},
+                    "limit": candidate_k,
+                }
+                if filter_expr:
+                    dense_kwargs["expr"] = filter_expr
+                    bm25_kwargs["expr"] = filter_expr
+                dense_req = AnnSearchRequest(**dense_kwargs)
+                bm25_req = AnnSearchRequest(**bm25_kwargs)
                 return self._client.hybrid_search(
                     collection_name=self.collection_name,
                     reqs=[dense_req, bm25_req],
@@ -1005,27 +1092,34 @@ class MilvusVectorStore(BaseVectorStore):
                     exc,
                 )
 
-        return self._client.search(
-            collection_name=self.collection_name,
-            data=[list(query_embedding)],
-            anns_field="vector",
-            limit=top_k,
-            output_fields=self._OUTPUT_FIELDS,
-            consistency_level="Strong",
-        )
+        search_kwargs: dict[str, Any] = {
+            "collection_name": self.collection_name,
+            "data": [list(query_embedding)],
+            "anns_field": "vector",
+            "limit": top_k,
+            "output_fields": self._OUTPUT_FIELDS,
+            "consistency_level": "Strong",
+        }
+        if filter_expr:
+            search_kwargs["filter"] = filter_expr
+        return self._client.search(**search_kwargs)
 
     async def search(
         self,
         query_embedding: list[float],
         top_k: int = 4,
         query_text: str = "",
+        filters: dict[str, Any] | None = None,
     ) -> list[SearchResult]:
         if top_k <= 0:
             return []
         if not await asyncio.to_thread(self._has_collection_sync):
             return []
 
-        raw = await asyncio.to_thread(self._search_sync, query_embedding, top_k, query_text)
+        filter_expr = _build_milvus_filter(filters)
+        raw = await asyncio.to_thread(
+            self._search_sync, query_embedding, top_k, query_text, filter_expr
+        )
         hits = raw[0] if raw else []
         results: list[SearchResult] = []
         for hit in hits:
@@ -1212,10 +1306,18 @@ class KnowledgeBase:
             if entity:
                 merged_meta["entity_name"] = entity
 
+        cat = str(merged_meta.get("category", "")).strip().lower()
+        if cat in NARRATIVE_CATEGORIES:
+            eff_chunk_size = max(self.config.chunk_size, 850)
+            eff_chunk_overlap = max(self.config.chunk_overlap, 100)
+        else:
+            eff_chunk_size = self.config.chunk_size
+            eff_chunk_overlap = self.config.chunk_overlap
+
         section_chunks = chunk_markdown(
             body,
-            chunk_size=self.config.chunk_size,
-            chunk_overlap=self.config.chunk_overlap,
+            chunk_size=eff_chunk_size,
+            chunk_overlap=eff_chunk_overlap,
         )
         if not section_chunks:
             raise ValueError("Document content must not be empty")
@@ -1320,17 +1422,49 @@ class KnowledgeBase:
         self,
         query: str,
         top_k: int | None = None,
+        *,
+        scope: str = "all",
+        game: str = "",
+        categories: list[str] | tuple[str, ...] | None = None,
     ) -> list[SearchResult]:
         clean_query = query.strip()
         if not clean_query:
             return []
         k = self.config.top_k if top_k is None else top_k
+        filters: dict[str, Any] = {}
+        clean_game = _normalize_game(game) if game else ""
+        if clean_game:
+            filters["game"] = clean_game
+        if categories:
+            filters["categories"] = list(categories)
+        else:
+            clean_scope = (scope or "all").strip().lower()
+            mapped = SCOPE_TO_CATEGORIES.get(clean_scope)
+            if mapped:
+                filters["categories"] = list(mapped)
         query_vec = await self.embedder.embed_query(clean_query)
-        return await self.store.search(query_vec, top_k=k, query_text=clean_query)
+        return await self.store.search(
+            query_vec,
+            top_k=k,
+            query_text=clean_query,
+            filters=filters or None,
+        )
 
 
 class KBSearchInput(BaseModel):
     query: str = Field(min_length=1, description="Search query for the game wiki knowledge base")
+    scope: Literal["all", "gameplay", "lore"] = Field(
+        default="all",
+        description=(
+            "Knowledge domain filter: use 'gameplay' for builds/teams/weapons/artifacts/materials, "
+            "'lore' for worldview/history/in-game books/character & item stories/lore analysis, "
+            "or 'all' when uncertain."
+        ),
+    )
+    game: str = Field(
+        default="",
+        description="Optional game filter: 'genshin' or 'hsr'",
+    )
     top_k: int = Field(default=4, ge=1, le=20, description="Maximum number of snippets to return")
 
 
@@ -1495,31 +1629,48 @@ class WikiRAGPlugin(BasePlugin):
     @tool(
         name="kb_search",
         description=(
-            "Search the local game wiki & character build knowledge base for grounded guides, "
-            "artifact sets, team comps, and mechanics. Returns snippets with source titles and doc_ids."
+            "Search the local game knowledge base for grounded guides, builds, materials "
+            "(scope='gameplay') OR worldview, history, in-game books, character/weapon/artifact "
+            "stories and lore (scope='lore'). Always choose 'gameplay' for combat/build questions "
+            "and 'lore' for story/worldview/book questions to avoid cross-domain noise."
         ),
         args_schema=KBSearchInput,
     )
     async def kb_search(self, args: KBSearchInput, ctx: ToolContext) -> dict[str, Any]:
         del ctx  # Read-only shared knowledge base
-        hits = await self.kb.search(args.query, top_k=args.top_k)
-        formatted_results = [
-            {
-                "doc_id": h.chunk.doc_id,
-                "title": h.chunk.title,
-                "source": h.chunk.source,
-                "chunk_index": h.chunk.chunk_index,
-                "score": h.score,
-                "snippet": h.chunk.content,
-            }
-            for h in hits
-        ]
-        context_lines = [
-            f"[{item['doc_id']} | {item['title']}] (score={item['score']:.3f})\n{item['snippet']}"
-            for item in formatted_results
-        ]
+        hits = await self.kb.search(
+            args.query,
+            top_k=args.top_k,
+            scope=args.scope,
+            game=args.game,
+        )
+        formatted_results = []
+        for h in hits:
+            category = str(h.chunk.metadata.get("category", ""))
+            formatted_results.append(
+                {
+                    "doc_id": h.chunk.doc_id,
+                    "title": h.chunk.title,
+                    "category": category,
+                    "game": str(h.chunk.metadata.get("game", "")),
+                    "source": h.chunk.source,
+                    "chunk_index": h.chunk.chunk_index,
+                    "score": h.score,
+                    "snippet": h.chunk.content,
+                }
+            )
+        context_lines = []
+        for item in formatted_results:
+            cat_tag = f" | {item['category']}" if item["category"] else ""
+            note = " [社区考据/非官方实锤]" if item["category"] == "lore_analysis" else ""
+            context_lines.append(
+                f"[{item['doc_id']} | {item['title']}{cat_tag}{note}] "
+                f"(score={item['score']:.3f})\n{item['snippet']}"
+            )
         return {
             "query": args.query,
+            "scope": args.scope,
+            "game": args.game,
             "count": len(formatted_results),
             "results": formatted_results,
             "context": "\n\n".join(context_lines),

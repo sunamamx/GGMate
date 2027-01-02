@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **88 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>` 与原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **93 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>` 与原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -97,6 +97,10 @@
   - 优化 `PluginRegistry` 命令正则（`src/ggmate/core/plugin_sdk.py`），支持中文命令无空格紧贴参数（如 `#面板104724563`、`#绑定104724563`）与 ASCII 命令后接数字边界（`#uid104724563`），按名称长度降序匹配避免前缀抢占。
   - `cmd_uid` 与 `query_player_panel` 改为纯图片回复（不再附带长文案导致 OneBot 折叠为合并转发）；修正 `metadata.py` 中 `10000149`（安娜丝塔夏 / `UI_AvatarIcon_Anastasya` / 冰 / C3=Q）、`10000137`（米提亚 / `UI_AvatarIcon_Mitya`）与 `10000133`（桑多涅）映射。
   - 在 `HoyoQueryPlugin` 新增免 Cookie 的 `#绑定 <UID> [genshin|hsr]`（别名 `#绑定uid` / `#binduid`，群聊与私聊均可用，不触发自动签到且重复绑定同 UID 时保留已有 Cookie 与签到状态），并更新 `#面板` / `#圣遗物` 未绑定引导文案；`tests/test_panel_render.py` 扩展至 10 条用例全通过。
+- **本地 Rerank 精排、联网搜索 `web_search` 与 Agent 检索止损（已上线 `zzh`）**：
+  - **本地 Cross-Encoder Rerank（`llama-rerank-igpu` on `:8084`）**：在 `zzh` 集显（AMD Phoenix3 `/dev/dri/renderD129`）常驻部署 `bge-reranker-v2-m3-Q8_0.gguf`（607 MB，独立于 RX 6950 XT 独显）。在 `src/ggmate/agent/rag.py` 新增 `BaseReranker` / `OpenAICompatibleReranker`（支持 sigmoid 归一化、单条文档 1200 字安全截断、本地回环自动禁用代理环境变量、超时/异常自动降级向量排序），在 `KnowledgeBase.search` 先取 `rerank_top_n=16` 候选精排并按 `rerank_min_score=0.35` 过滤噪声，`rag.search` Langfuse Span 补录 `rerank_ms` / `rerank_top_score` / `rerank_dropped` / `rerank_error`；未命中时返回 `matched: false` 与中文 miss 提示。
+  - **可插拔联网搜索（`src/ggmate/agent/web_search.py`）**：新增 `WebSearchClient` 与 `WebSearchPlugin`（`web_search` 工具），支持 `minimax`（Coding Plan `/v1/coding_plan/search`，默认复用 `llm.api_key`）、`bocha`、`tavily` 三家 Provider，内置超时/异常优雅降级与 Langfuse `web_search.query` Span。
+  - **Agent 检索止损与最终步强制总结（`src/ggmate/agent/graph.py`）**：系统提示明确 `kb_search` 最多 1–2 次、未命中立即切 `web_search`（社区黑话/热梗/实时资讯支持首轮并行）；第 2 次 `kb_search` 自动注入 `budget_notice`；达到 `max_steps` 时屏蔽工具（`tools=None`）并注入 `FINAL_STEP_SYNTHESIS_PROMPT` 强制基于已有上下文输出最终答复，兜底文案全面中文化；新增 `tests/test_rerank_and_web_search.py`（5 条用例），全量测试增至 93 passed。
 
 ---
 

@@ -140,6 +140,23 @@ class RAGConfig(BaseModel):
     child_chunk_overlap: int = 50
     top_k: int = 4
     image_dir: str = "./data/kb_images"
+    rerank_enabled: bool = False
+    rerank_base_url: str = ""
+    rerank_api_key: str = ""
+    rerank_model: str = "bge-reranker-v2-m3"
+    rerank_min_score: float = Field(default=0.35, ge=0.0, le=1.0)
+    rerank_top_n: int = Field(default=16, ge=1, le=50)
+    rerank_timeout_seconds: float = Field(default=8.0, ge=1.0)
+    rerank_score_mode: str = "auto"  # "auto", "sigmoid", or "raw"
+
+
+class WebSearchConfig(BaseModel):
+    enabled: bool = False
+    provider: str = "minimax"  # "minimax", "bocha", or "tavily"
+    api_key: str = ""
+    base_url: str = ""
+    timeout_seconds: float = Field(default=10.0, ge=1.0)
+    max_results: int = Field(default=5, ge=1, le=10)
 
 
 class MultimodalConfig(BaseModel):
@@ -222,6 +239,7 @@ class Settings(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     rag: RAGConfig = Field(default_factory=RAGConfig)
+    web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
     multimodal: MultimodalConfig = Field(default_factory=MultimodalConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     push_api: PushAPIConfig = Field(default_factory=PushAPIConfig)
@@ -302,5 +320,23 @@ def load_settings(
         settings.rag.embedding_model = emb_model
     if emb_dim := os.environ.get("RAG_EMBEDDING_DIMENSION"):
         settings.rag.embedding_dimension = int(emb_dim)
+    if rerank_enabled := os.environ.get("RAG_RERANK_ENABLED"):
+        settings.rag.rerank_enabled = rerank_enabled.strip().lower() in ("1", "true", "yes", "on")
+    if rerank_base := os.environ.get("RAG_RERANK_BASE_URL"):
+        settings.rag.rerank_base_url = rerank_base
+    if rerank_key := os.environ.get("RAG_RERANK_API_KEY"):
+        settings.rag.rerank_api_key = rerank_key
+    if rerank_model := os.environ.get("RAG_RERANK_MODEL"):
+        settings.rag.rerank_model = rerank_model
+    if rerank_min := os.environ.get("RAG_RERANK_MIN_SCORE"):
+        settings.rag.rerank_min_score = float(rerank_min)
+    if ws_enabled := os.environ.get("WEB_SEARCH_ENABLED"):
+        settings.web_search.enabled = ws_enabled.strip().lower() in ("1", "true", "yes", "on")
+    if ws_provider := os.environ.get("WEB_SEARCH_PROVIDER"):
+        settings.web_search.provider = ws_provider.strip().lower()
+    if ws_key := os.environ.get("WEB_SEARCH_API_KEY"):
+        settings.web_search.api_key = ws_key
+    if ws_base := os.environ.get("WEB_SEARCH_BASE_URL"):
+        settings.web_search.base_url = ws_base
 
     return settings

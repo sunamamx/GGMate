@@ -34,20 +34,28 @@ DEFAULT_SYSTEM_PROMPT = (
     "daily check-in, knowledge lookup, build cards/infographics, or reminders, invoke the "
     "appropriate tool rather than guessing numbers. When answering character build or team "
     "comp questions, you may also call kb_find_image to attach a saved infographic card if "
-    "available. When query_player_panel returns with an attached panel card image, do NOT "
-    "output raw Markdown tables (chat apps like WeChat/QQ do not render them); instead give "
-    "2-4 concise, insightful sentences highlighting strengths or upgrade priorities. Never "
+    "available. For knowledge lookup: call kb_search at most 1-2 times per question; if "
+    "kb_search returns empty or irrelevant results, do NOT keep retrying with rephrased "
+    "queries — immediately use web_search (if available) or answer concisely/admit "
+    "uncertainty. For obvious community memes, player nicknames/slang, or latest live news, "
+    "you may call web_search directly (or in parallel with kb_search on the first turn). "
+    "When query_player_panel returns with an attached panel card image, do NOT output raw "
+    "Markdown tables (chat apps like WeChat/QQ do not render them); instead give 2-4 "
+    "concise, insightful sentences highlighting strengths or upgrade priorities. Never "
     "invent damage numbers, character names, or user cookies. Reply in the same language "
     "the user uses."
 )
 
-FALLBACK_ERROR_REPLY = (
-    "Sorry, I ran into a temporary issue while processing your request. Please try again shortly."
-)
+FALLBACK_ERROR_REPLY = "抱歉，刚才处理请求时遇到了一点临时问题，请稍后再试一次。"
 
 MAX_STEPS_FALLBACK_REPLY = (
-    "I reached the maximum tool-execution step limit while working on your request. "
-    "Please try breaking it down or providing more specific details."
+    "抱歉，刚才查了太多轮还没定位到确切信息。你可以补充一点背景或换个问法，我再帮你看。"
+)
+
+FINAL_STEP_SYNTHESIS_PROMPT = (
+    "你已达到本轮工具调用上限，不能再调用任何工具。"
+    "请直接基于已获取的上下文信息，用简洁自然的语言给出最终答复；"
+    "如果现有信息不足以确定答案，请如实简明说明，不要编造。"
 )
 
 
@@ -232,9 +240,19 @@ class AutonomousAgent:
         }
 
     async def _node_llm_call(self, state: AgentState) -> dict[str, Any]:
+        is_final_step = state["steps"] >= self.max_steps
         # Dynamically fetch tools on every call so tools added later (e.g. RAG/Scheduler) are visible.
-        tool_specs = self.registry.get_tools()
-        tool_schemas = [spec.json_schema() for spec in tool_specs] if tool_specs else None
+        # On the final allowed step, omit tools and force a synthesized answer from gathered context.
+        if is_final_step:
+            tool_schemas = None
+            call_messages = [
+                *state["messages"],
+                {"role": "system", "content": FINAL_STEP_SYNTHESIS_PROMPT},
+            ]
+        else:
+            tool_specs = self.registry.get_tools()
+            tool_schemas = [spec.json_schema() for spec in tool_specs] if tool_specs else None
+            call_messages = state["messages"]
 
         llm_model = str(getattr(self.llm, "model", "") or "")
         model_params = {
@@ -248,14 +266,15 @@ class AutonomousAgent:
             "llm.chat",
             model=llm_model or None,
             model_parameters=model_params,
-            input=state["messages"],
+            input=call_messages,
             metadata={
                 "step": state["steps"],
                 "tool_count": len(tool_schemas) if tool_schemas else 0,
+                "is_final_step": is_final_step,
             },
         ) as gen_obs:
             try:
-                response = await self.llm.chat(state["messages"], tools=tool_schemas)
+                response = await self.llm.chat(call_messages, tools=tool_schemas)
             except Exception as exc:
                 logger.exception("LLM invocation failed: %s", exc)
                 gen_obs.update(level="ERROR", status_message=str(exc))
@@ -336,6 +355,12 @@ class AutonomousAgent:
         ctx = state["ctx"]
         new_messages = list(state["messages"])
         outbound_images = list(state.get("outbound_images") or [])
+        prior_kb_calls = sum(
+            1
+            for m in state["messages"]
+            if m.get("role") == "tool" and m.get("name") == "kb_search"
+        )
+        kb_calls_seen = prior_kb_calls
 
         for tc in state["pending_tool_calls"]:
             with self.observability.span(
@@ -346,6 +371,14 @@ class AutonomousAgent:
             ) as tool_obs:
                 try:
                     result = await self.registry.execute_tool(tc.name, tc.arguments, ctx)
+                    if tc.name == "kb_search":
+                        kb_calls_seen += 1
+                        if kb_calls_seen >= 2 and isinstance(result, dict):
+                            result = dict(result)
+                            result["budget_notice"] = (
+                                "本轮已多次检索本地知识库，请立即停止继续调用 kb_search，"
+                                "改用 web_search（如可用）或直接基于已有信息作答。"
+                            )
                     if isinstance(result, dict) and "_outbound_images" in result:
                         sanitized = dict(result)
                         raw_images = sanitized.pop("_outbound_images", None) or []

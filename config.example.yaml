@@ -86,6 +86,22 @@ rag:
   chunk_size: 500
   chunk_overlap: 50
   top_k: 4
+  rerank_enabled: false           # enable cross-encoder rerank (e.g. local llama.cpp /v1/rerank)
+  rerank_base_url: ""             # e.g. "http://127.0.0.1:8084/v1"
+  rerank_api_key: ""              # optional for local llama-server
+  rerank_model: "bge-reranker-v2-m3"
+  rerank_min_score: 0.35          # drop hits below this 0~1 score after normalization
+  rerank_top_n: 16                # candidate count fetched before reranking
+  rerank_timeout_seconds: 8.0
+  rerank_score_mode: "auto"       # "sigmoid" (recommended for local llama.cpp bge-reranker), "auto", or "raw"
+
+web_search:
+  enabled: false                  # enable web_search tool for community memes / live info
+  provider: "minimax"             # "minimax", "bocha", or "tavily"
+  api_key: ""                     # for minimax, falls back to llm.api_key when empty
+  base_url: ""                    # optional override endpoint
+  timeout_seconds: 10.0
+  max_results: 5
 
 multimodal:
   vision_enabled: true

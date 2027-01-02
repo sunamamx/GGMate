@@ -20,6 +20,7 @@ from ggmate.agent.llm import OpenAICompatibleLLMClient
 from ggmate.agent.memory import LongTermMemory, MemoryManager, ShortTermMemory, UserProfile  # noqa: F401
 from ggmate.agent.multimodal import MultimodalPipeline
 from ggmate.agent.rag import KnowledgeBase, WikiRAGPlugin
+from ggmate.agent.web_search import WebSearchClient, WebSearchPlugin
 from ggmate.api.push import build_push_router
 from ggmate.config import Settings, load_settings
 from ggmate.core.bus import EventBus
@@ -98,6 +99,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 image_dir=cfg.rag.image_dir,
             )
         )
+
+    # Optional web search tool plugin
+    if cfg.web_search.enabled:
+        web_search_client = WebSearchClient(
+            cfg.web_search,
+            fallback_api_key=cfg.llm.api_key,
+            llm_base_url=cfg.llm.base_url,
+            observability=observability,
+        )
+        registry.services["web_search_client"] = web_search_client
+        registry.register(WebSearchPlugin(registry=registry, client=web_search_client))
 
     # Autonomous LLM client (initialized early so memory summarizer and scheduler can share it)
     llm_client: OpenAICompatibleLLMClient | None = None

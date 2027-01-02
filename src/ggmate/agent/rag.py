@@ -15,6 +15,7 @@ from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import httpx
@@ -1218,6 +1219,90 @@ class MilvusVectorStore(BaseVectorStore):
         return [DocumentInfo(**item) for item in grouped.values()]
 
 
+def _sigmoid(x: float) -> float:
+    clamped = max(-60.0, min(60.0, float(x)))
+    return 1.0 / (1.0 + math.exp(-clamped))
+
+
+class BaseReranker(ABC):
+    """Abstract cross-encoder reranker interface returning per-document relevance scores."""
+
+    @abstractmethod
+    async def rerank(self, query: str, documents: list[str]) -> list[tuple[int, float]]:
+        """Return (doc_index, relevance_score_0_to_1) sorted by score descending."""
+
+
+class OpenAICompatibleReranker(BaseReranker):
+    """HTTP reranker compatible with llama.cpp /v1/rerank, Jina, Cohere, and SiliconFlow."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str = "bge-reranker-v2-m3",
+        api_key: str = "",
+        timeout_seconds: float = 8.0,
+        score_mode: str = "auto",
+    ) -> None:
+        clean = base_url.rstrip("/")
+        if clean.endswith("/rerank"):
+            self.endpoint = clean
+        elif clean.endswith("/v1"):
+            self.endpoint = f"{clean}/rerank"
+        else:
+            self.endpoint = f"{clean}/v1/rerank"
+        self.model = model
+        self.api_key = api_key
+        self.timeout_seconds = max(1.0, float(timeout_seconds))
+        self.score_mode = (score_mode or "auto").strip().lower()
+        host = (urlparse(self.endpoint).hostname or "").lower()
+        self._trust_env = host not in {"127.0.0.1", "localhost", "::1"}
+
+    def _normalize_scores(self, pairs: list[tuple[int, float]]) -> list[tuple[int, float]]:
+        if not pairs:
+            return []
+        if self.score_mode == "raw":
+            return pairs
+        apply_sigmoid = self.score_mode == "sigmoid" or any(
+            score < 0.0 or score > 1.0 for _, score in pairs
+        )
+        if not apply_sigmoid:
+            return pairs
+        return [(idx, _sigmoid(score)) for idx, score in pairs]
+
+    async def rerank(self, query: str, documents: list[str]) -> list[tuple[int, float]]:
+        if not query.strip() or not documents:
+            return []
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        payload = {
+            "model": self.model,
+            "query": query,
+            "documents": documents,
+        }
+        async with httpx.AsyncClient(
+            timeout=self.timeout_seconds,
+            trust_env=self._trust_env,
+        ) as client:
+            resp = await client.post(self.endpoint, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+
+        raw_results = data.get("results") or data.get("data") or []
+        pairs: list[tuple[int, float]] = []
+        for item in raw_results:
+            if not isinstance(item, dict):
+                continue
+            idx = item.get("index")
+            score = item.get("relevance_score", item.get("score"))
+            if isinstance(idx, int) and 0 <= idx < len(documents) and isinstance(score, (int, float)):
+                pairs.append((idx, float(score)))
+        normalized = self._normalize_scores(pairs)
+        normalized.sort(key=lambda pair: pair[1], reverse=True)
+        return normalized
+
+
 class KnowledgeBase:
     """High-level RAG knowledge base orchestrating chunking, embedding, and vector storage."""
 
@@ -1226,6 +1311,7 @@ class KnowledgeBase:
         *,
         store: BaseVectorStore | None = None,
         embedder: BaseEmbedder | None = None,
+        reranker: BaseReranker | None = None,
         config: RAGConfig | None = None,
         doc_store: KBDocumentStore | None = None,
         observability: ObservabilityManager | None = None,
@@ -1233,6 +1319,7 @@ class KnowledgeBase:
         self.config = config or RAGConfig()
         self.store: BaseVectorStore = store or InMemoryVectorStore()
         self.embedder: BaseEmbedder = embedder or HashEmbedder()
+        self.reranker: BaseReranker | None = reranker
         self.doc_store: KBDocumentStore | None = doc_store
         self.observability = observability or ObservabilityManager()
 
@@ -1307,9 +1394,20 @@ class KnowledgeBase:
         else:
             store = InMemoryVectorStore()
 
+        reranker: BaseReranker | None = None
+        if config.rerank_enabled and config.rerank_base_url:
+            reranker = OpenAICompatibleReranker(
+                base_url=config.rerank_base_url,
+                model=config.rerank_model,
+                api_key=config.rerank_api_key,
+                timeout_seconds=config.rerank_timeout_seconds,
+                score_mode=config.rerank_score_mode,
+            )
+
         return cls(
             store=store,
             embedder=embedder,
+            reranker=reranker,
             config=config,
             doc_store=doc_store,
             observability=observability,
@@ -1539,13 +1637,18 @@ class KnowledgeBase:
                 "game": clean_game,
                 "filters": filters or None,
             },
-            metadata={"parent_child_enabled": bool(self.config.parent_child_enabled)},
+            metadata={
+                "parent_child_enabled": bool(self.config.parent_child_enabled),
+                "rerank_enabled": self.reranker is not None,
+            },
         ) as rag_obs:
             t0 = time.perf_counter()
             query_vec = await self.embedder.embed_query(clean_query)
             embed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
             fetch_k = min(max(k * 3, 12), 40) if self.config.parent_child_enabled else k
+            if self.reranker is not None:
+                fetch_k = min(max(fetch_k, self.config.rerank_top_n), 50)
             t1 = time.perf_counter()
             raw_hits = await self.store.search(
                 query_vec,
@@ -1555,12 +1658,48 @@ class KnowledgeBase:
             )
             store_search_ms = round((time.perf_counter() - t1) * 1000.0, 2)
 
+            rerank_ms: float | None = None
+            rerank_dropped = 0
+            rerank_top_score: float | None = None
+            rerank_error: str | None = None
+            candidate_hits = raw_hits
+            if self.reranker is not None and raw_hits:
+                t2 = time.perf_counter()
+                try:
+                    docs_for_rerank = [
+                        (
+                            f"{h.chunk.title}\n{h.chunk.content}"
+                            if h.chunk.title
+                            else h.chunk.content
+                        )[:1200]
+                        for h in raw_hits
+                    ]
+                    ranked = await self.reranker.rerank(clean_query, docs_for_rerank)
+                    rerank_ms = round((time.perf_counter() - t2) * 1000.0, 2)
+                    if ranked:
+                        rerank_top_score = round(ranked[0][1], 4)
+                        min_score = float(self.config.rerank_min_score)
+                        filtered: list[SearchResult] = []
+                        for idx, score in ranked:
+                            if score < min_score:
+                                rerank_dropped += 1
+                                continue
+                            orig = raw_hits[idx]
+                            filtered.append(SearchResult(chunk=orig.chunk, score=score))
+                        candidate_hits = filtered
+                except Exception as exc:
+                    rerank_ms = round((time.perf_counter() - t2) * 1000.0, 2)
+                    rerank_error = str(exc)
+                    logger.warning(
+                        "Reranker failed (%s); falling back to vector store ranking.", exc
+                    )
+
             if not self.config.parent_child_enabled:
-                final_hits = raw_hits[:k]
+                final_hits = candidate_hits[:k]
             else:
                 promoted: list[SearchResult] = []
                 seen_parents: set[str] = set()
-                for hit in raw_hits:
+                for hit in candidate_hits:
                     parent_id = str(hit.chunk.metadata.get("parent_id") or "")
                     dedup_key = parent_id or hit.chunk.chunk_id
                     if dedup_key in seen_parents:
@@ -1594,6 +1733,10 @@ class KnowledgeBase:
             rag_obs.update(
                 output={
                     "raw_child_hits": len(raw_hits),
+                    "rerank_ms": rerank_ms,
+                    "rerank_top_score": rerank_top_score,
+                    "rerank_dropped": rerank_dropped,
+                    "rerank_error": rerank_error,
                     "returned_count": len(final_hits),
                     "embed_ms": embed_ms,
                     "store_search_ms": store_search_ms,
@@ -1626,7 +1769,12 @@ class KBSearchInput(BaseModel):
         default="",
         description="Optional game filter: 'genshin' or 'hsr'",
     )
-    top_k: int = Field(default=4, ge=1, le=20, description="Maximum number of snippets to return")
+    top_k: int = Field(
+        default=4,
+        ge=1,
+        le=8,
+        description="Maximum number of snippets to return (default 4, max 8)",
+    )
 
 
 class KBFindImageInput(BaseModel):
@@ -1792,8 +1940,11 @@ class WikiRAGPlugin(BasePlugin):
         description=(
             "Search the local game knowledge base for grounded guides, builds, materials "
             "(scope='gameplay') OR worldview, history, in-game books, character/weapon/artifact "
-            "stories and lore (scope='lore'). Always choose 'gameplay' for combat/build questions "
-            "and 'lore' for story/worldview/book questions to avoid cross-domain noise."
+            "stories and lore (scope='lore'). Choose 'gameplay' for combat/build questions "
+            "and 'lore' for story/worldview/book questions. Call at most 1-2 times per user "
+            "question: if results are empty or irrelevant (e.g. community memes, player nicknames, "
+            "or uncollected topics), DO NOT keep retrying with rephrased queries — immediately "
+            "switch to web_search (if available) or answer directly."
         ),
         args_schema=KBSearchInput,
     )
@@ -1816,10 +1967,25 @@ class WikiRAGPlugin(BasePlugin):
                     "game": str(h.chunk.metadata.get("game", "")),
                     "source": h.chunk.source,
                     "chunk_index": h.chunk.chunk_index,
-                    "score": h.score,
+                    "score": round(float(h.score), 4),
                     "snippet": h.chunk.content,
                 }
             )
+        if not formatted_results:
+            return {
+                "query": args.query,
+                "scope": args.scope,
+                "game": args.game,
+                "count": 0,
+                "matched": False,
+                "results": [],
+                "context": "",
+                "hint": (
+                    "本地知识库未找到足够相关的内容。"
+                    "请不要再用近义词反复调用 kb_search；如果已启用 web_search，请直接调用 web_search 联网搜索，"
+                    "否则直接如实告知用户或基于常识简明作答。"
+                ),
+            }
         context_lines = []
         for item in formatted_results:
             cat_tag = f" | {item['category']}" if item["category"] else ""
@@ -1833,6 +1999,7 @@ class WikiRAGPlugin(BasePlugin):
             "scope": args.scope,
             "game": args.game,
             "count": len(formatted_results),
+            "matched": True,
             "results": formatted_results,
             "context": "\n\n".join(context_lines),
         }

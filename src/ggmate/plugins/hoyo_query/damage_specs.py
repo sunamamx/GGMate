@@ -1168,7 +1168,7 @@ CHARACTER_DAMAGE_SPECS: dict[str, CharDamageSpec] = {
             _d("Q图加林撕咬单次伤害", 2, 0.904, dmg_type="burst"),
             _heal("A1惊醒沉睡的林线治疗量", 1, "atk", 1.200, 0.0),
             _stellar("星超导反应参考伤害（满层，含A4增伤）", 0, 0.0, stacks=12, stellar_bonus=0.20),
-            _buff("E猎者之准攻击力加成（两层）", 1, "atk", 0.424),
+            _buff("E猎者之准攻击力加成（单层）", 1, "atk", 0.212),
         ),
     ),
     "奥黛塔": CharDamageSpec(

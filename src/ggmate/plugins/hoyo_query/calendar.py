@@ -205,6 +205,10 @@ async def fetch_official_announcements(
             logger.debug("Failed to fetch miHoYo announcement contents: %s", exc)
         version_open_times = _parse_version_open_times(content_entries)
         for group in payload.get("data", {}).get("list", []):
+            # 「游戏公告」分组（type_id=2）是版本更新说明、周边/原声、社区签到等非游戏内活动，
+            # 只用于上面解析维护时间，不进入活动日历；游戏内活动与祈愿都在「活动公告」等分组。
+            if group.get("type_id") == 2:
+                continue
             for ann in group.get("list", []):
                 title = str(ann.get("title") or "").strip()
                 if not title:
@@ -355,6 +359,6 @@ async def build_calendar_viewmodel(
         "month_spans": month_spans,
         "days": days,
         "now_pct": now_pct,
-        "bars": bars[:18],
+        "bars": bars,
         "talent_groups": talent_groups,
     }

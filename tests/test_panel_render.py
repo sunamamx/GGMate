@@ -17,6 +17,7 @@ from ggmate.plugins.hoyo_query.calendar import (
     _extract_period_from_content,
     _parse_version_open_times,
     build_calendar_viewmodel,
+    fetch_official_announcements,
 )
 from ggmate.plugins.hoyo_query.cards import (
     render_artifact_detail_card,
@@ -284,6 +285,107 @@ def test_calendar_announcement_period_prefers_body_over_display_window() -> None
     # 无法解析时回退公告接口时间
     fallback = _extract_period_from_content("无时间信息", "event", api_start=api_start, api_end=api_end)
     assert fallback == (api_start, api_end)
+
+
+@pytest.mark.asyncio
+async def test_calendar_fetch_skips_game_notices_and_keeps_all_bars(tmp_path: Path) -> None:
+    ann_list = {
+        "data": {
+            "list": [
+                {
+                    "type_id": 2,
+                    "type_label": "游戏公告",
+                    "list": [
+                        {
+                            "ann_id": 1,
+                            "title": "游戏更新修复与优化说明",
+                            "start_time": "2026-12-31 10:00:00",
+                            "end_time": "2027-01-20 10:00:00",
+                            "banner": "",
+                        },
+                        {
+                            "ann_id": 2,
+                            "title": "7.3版本更新说明",
+                            "start_time": "2026-12-31 10:00:00",
+                            "end_time": "2027-01-20 10:00:00",
+                            "banner": "",
+                        },
+                    ],
+                },
+                {
+                    "type_id": 1,
+                    "type_label": "活动公告",
+                    "list": [
+                        {
+                            "ann_id": 3,
+                            "title": "「风之歌与花之名」活动",
+                            "start_time": "2026-12-31 10:00:00",
+                            "end_time": "2027-01-20 10:00:00",
+                            "banner": "",
+                        },
+                        {
+                            "ann_id": 4,
+                            "title": "「炽天的默想曲」祈愿",
+                            "start_time": "2026-12-31 10:00:00",
+                            "end_time": "2027-01-20 10:00:00",
+                            "banner": "",
+                        },
+                    ],
+                },
+            ]
+        }
+    }
+    ann_content = {
+        "data": {
+            "list": [
+                {
+                    "ann_id": 2,
+                    "title": "7.3版本更新说明",
+                    "content": "〓更新时间〓 2026/12/31 06:00 开始，预计5个小时完成。",
+                },
+                {
+                    "ann_id": 4,
+                    "title": "「炽天的默想曲」祈愿",
+                    "content": "〓祈愿介绍〓 祈愿时间 概率提升角色 7.3版本更新后 ~ 2027/01/20 14:59",
+                },
+            ]
+        }
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "getAnnContent" in str(request.url):
+            return httpx.Response(200, json=ann_content)
+        return httpx.Response(200, json=ann_list)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        anns = await fetch_official_announcements(http_client=client)
+
+    titles = [a["title"] for a in anns]
+    assert "游戏更新修复与优化说明" not in titles
+    assert "7.3版本更新说明" not in titles
+    assert "「风之歌与花之名」活动" in titles
+    # 游戏公告虽不进日历，但其正文仍用于换算「X.Y版本更新后」（06:00 + 5h）
+    wish = next(a for a in anns if "炽天的默想曲" in a["title"])
+    assert wish["start"] == datetime(2026, 12, 31, 11, 0, tzinfo=CN_TZ)
+
+    now = datetime(2027, 1, 2, 12, 0, tzinfo=CN_TZ)
+    many = [
+        {
+            "title": f"活动{i}",
+            "category": "event",
+            "start": now - timedelta(hours=1),
+            "end": now + timedelta(days=2),
+            "banner": "",
+        }
+        for i in range(25)
+    ]
+    vm = await build_calendar_viewmodel(
+        now=now,
+        meta_store=GameMetadataStore(meta_dir=tmp_path),
+        announcements=many,
+    )
+    # 不再按 18 条截断：25 条窗口内公告全部保留
+    assert sum(1 for b in vm["bars"] if b["title"].startswith("活动")) == 25
 
 
 def test_enka_parse_and_artifact_scoring(tmp_path: Path) -> None:

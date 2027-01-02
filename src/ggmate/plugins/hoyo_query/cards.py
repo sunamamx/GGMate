@@ -291,6 +291,11 @@ async def render_character_detail_card(
     for art in arts_source:
         art_item = dict(art)
         a_icon = str(art.get("icon") or "")
+        a_name = str(art.get("name") or "").strip()
+        a_slot = str(art.get("slot_label") or "").strip()
+        a_set = str(art.get("set_name") or "").strip()
+        if (not a_name or a_name == a_slot) and a_set and a_slot:
+            art_item["name"] = f"{a_set}·{a_slot[-1]}"
         art_item["uri"] = (
             uri_map.get(a_icon)
             if a_icon and a_icon in uri_map
@@ -430,12 +435,13 @@ async def render_character_detail_card(
         "scoring": scoring,
         "weapon": weapon_ctx,
         "set_bonuses": list(char.get("set_bonuses") or []),
+        "set_bonuses_detail": list(char.get("set_bonuses_detail") or []),
         "artifacts": artifacts_ctx,
         "damage": damage_ctx,
         "source": str(panel.get("source") or ("Mihomo" if game == "hsr" else "Enka.Network")),
         "fetched_at": fetched_at,
     }
-    return await renderer.render_base64("character_detail.html", ctx, viewport_width=720)
+    return await renderer.render_base64("character_detail.html", ctx, viewport_width=620)
 
 
 async def render_artifact_detail_card(
@@ -511,7 +517,7 @@ async def render_artifact_detail_card(
         "advice": advice,
         "artifacts": artifacts_ctx,
     }
-    return await renderer.render_base64("artifact_detail.html", ctx, viewport_width=720)
+    return await renderer.render_base64("artifact_detail.html", ctx, viewport_width=620)
 
 
 async def render_calendar_card(

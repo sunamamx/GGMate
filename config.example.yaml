@@ -126,7 +126,7 @@ render:
   enabled: true
   assets_dir: "./data/render_assets"
   meta_dir: "./data/meta"
-  device_scale_factor: 2.0
+  device_scale_factor: 2.5
   max_concurrency: 2
   idle_timeout_seconds: 300
   timeout_ms: 15000

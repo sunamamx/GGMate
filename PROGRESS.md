@@ -113,6 +113,10 @@
   - 升级 `GameMetadataStore`（`src/ggmate/plugins/hoyo_query/metadata.py`）：新增轻量中文装备双源同步（Yatta + Hakush，~50 KB 级，原子落盘 `data/meta/genshin_equip_zh.json`，基于磁盘 `mtime` 24h TTL 与 `asyncio.Lock` 并发防重），Enka 15MB `loc.json` 退为次选兜底不再阻塞首屏；多级武器/圣遗物解析（`item_id` → `icon_stem` → `loc_zh` → 内置表 → 中文武器类型兜底）永不泄露英文前缀。
   - 在 `plugin.py` 持久化保存武器 `item_id` / `name_hash` 与圣遗物 `set_name_hash`，并落地全链路自愈函数 `heal_character_equipment()`（覆盖 `fetch_panel`、`render_panel_list_card`、`render_character_detail_card`、`render_artifact_detail_card`），自动修复旧 SQLite 缓存中异常武器名（如 `Catalyst_Fossil` → `祭礼残章`）及缺失的圣遗物套装标签/详情，并支持未命中时 10 分钟防抖后台异步刷新。
   - 移除 `cards.py` 中 `w_name[:5]` 硬截断，优化 `panel_list.html` 中 `.weapon-mini` / `.set-mini` 的 Flex 溢出布局；新增 2 条回归测试（`tests/test_panel_render.py`），全量测试增至 **100 passed**，`ruff` 0 告警。
+- **面板渲染清晰度提升与全元素动态主题底色升级（已上线 `zzh`）**：
+  - **高 DPI 与字体锐化（`src/ggmate/render/engine.py`、`src/ggmate/config.py`、`config.example.yaml`）**：将默认 `render.device_scale_factor` 由 `2.0` 提升至 `2.5`，移除 Chromium 启动参数 `--font-render-hinting=none` 避免 Linux 环境下 CJK 字体笔画偏细；`base.css` 启用 `text-rendering: geometricPrecision` 并提亮副文本/弱化文本对比度。
+  - **全元素动态渐变主题底色（`src/ggmate/render/templates/base.css`、`character_detail.html`、`artifact_detail.html`）**：对标 Miao-Plugin 视觉风格，为原神与星铁全部 10+ 种元素（火/水/风/雷/草/冰/岩/量子/虚数/物理）配置独立的背景渐变、卡片半透明底色与高亮光晕 CSS 变量，统一应用至角色详情卡与圣遗物详情卡。
+  - **紧凑高可读排版与信息补全（`character_detail.html`、`artifact_detail.html`、`src/ggmate/plugins/hoyo_query/cards.py`、`metadata.py`）**：将角色详情卡与圣遗物详情卡视口宽度由 `720px` 收缩至 `620px` 以提升移动端/QQ 压缩后的文字相对字号与清晰度；拉高弱化副词条透明度（`0.42 → 0.64`）；补全武器卡套装效果兜底说明、SVG 纹章天赋/命座兜底图标、圣遗物套装名·部位标题拼接与 `Catalyst_Brisingamen`（帷间夜曲）/ `15043` / `15044` 离线元数据；全量 `pytest` 100 passed、`ruff` 0 告警，并通过水/火双元素本地 Chromium 2.5× 渲染图肉眼验收。
 
 ---
 

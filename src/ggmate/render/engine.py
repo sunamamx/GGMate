@@ -200,7 +200,7 @@ class CardRenderer:
         enabled: bool = True,
         templates_dir: Path | str = TEMPLATES_DIR,
         assets_dir: Path | str = "./data/render_assets",
-        device_scale_factor: float = 2.0,
+        device_scale_factor: float = 2.5,
         max_concurrency: int = 2,
         idle_timeout_seconds: int = 300,
         timeout_ms: int = 15000,
@@ -268,7 +268,6 @@ class CardRenderer:
                     "--disable-setuid-sandbox",
                     "--disable-dev-shm-usage",
                     "--disable-gpu",
-                    "--font-render-hinting=none",
                 ],
             )
             self._last_used = time.monotonic()

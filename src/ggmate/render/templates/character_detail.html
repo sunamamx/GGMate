@@ -6,19 +6,20 @@
 {{ base_css }}
 
 #container {
-  width: 720px;
-  padding: 0 0 16px 0;
+  width: 620px;
+  padding: 0 0 14px 0;
   background:
-    radial-gradient(ellipse at 20% 12%, rgba(var(--accent-rgb), 0.48), transparent 52%),
-    radial-gradient(ellipse at 85% 28%, rgba(var(--accent-rgb), 0.24), transparent 50%),
-    linear-gradient(180deg, #16132b 0%, #0d1122 44%, #0b0f1d 100%);
+    radial-gradient(ellipse 92% 38% at 16% 5%, rgba(var(--accent-rgb), 0.56), transparent 60%),
+    radial-gradient(ellipse 75% 32% at 88% 14%, rgba(var(--accent-secondary-rgb), 0.36), transparent 56%),
+    radial-gradient(ellipse 90% 34% at 50% 98%, rgba(var(--accent-rgb), 0.26), transparent 60%),
+    linear-gradient(180deg, var(--bg-top) 0%, var(--bg-mid) 46%, var(--bg-bot) 100%);
 }
 
 /* ====== Top Hero Banner (Borderless Splash Art + Attributes) ====== */
 .hero {
   position: relative;
-  min-height: 368px;
-  padding: 18px 20px 14px;
+  min-height: 360px;
+  padding: 14px 14px 12px;
   display: flex;
   justify-content: flex-end;
   overflow: hidden;
@@ -27,14 +28,14 @@
 /* Full-bleed splash art on the left, generously scaled and extending behind the translucent stats panel */
 .splash-layer {
   position: absolute;
-  left: -86px;
-  top: -28px;
-  width: 600px;
-  height: 460px;
+  left: -82px;
+  top: -24px;
+  width: 530px;
+  height: 430px;
   z-index: 1;
   pointer-events: none;
-  -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,1) 58%, rgba(0,0,0,0.8) 78%, rgba(0,0,0,0.22) 93%, rgba(0,0,0,0) 100%);
-  mask-image: linear-gradient(90deg, rgba(0,0,0,1) 58%, rgba(0,0,0,0.8) 78%, rgba(0,0,0,0.22) 93%, rgba(0,0,0,0) 100%);
+  -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,1) 56%, rgba(0,0,0,0.82) 76%, rgba(0,0,0,0.22) 92%, rgba(0,0,0,0) 100%);
+  mask-image: linear-gradient(90deg, rgba(0,0,0,1) 56%, rgba(0,0,0,0.82) 76%, rgba(0,0,0,0.22) 92%, rgba(0,0,0,0) 100%);
 }
 
 .splash-layer img {
@@ -42,15 +43,15 @@
   height: 100%;
   object-fit: cover;
   object-position: center 20%;
-  transform: scale(1.16);
+  transform: scale(1.18);
   transform-origin: 48% 34%;
-  filter: drop-shadow(0 8px 26px rgba(0, 0, 0, 0.55));
+  filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.5));
 }
 
 .hero-vignette {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(10,12,24,0.06) 0%, rgba(10,12,24,0.03) 68%, rgba(11,15,29,0.88) 100%);
+  background: linear-gradient(180deg, rgba(0,0,0,0.04) 0%, rgba(0,0,0,0.02) 72%, rgba(0,0,0,0.34) 100%);
   z-index: 2;
   pointer-events: none;
 }
@@ -58,48 +59,61 @@
 /* Bottom-left constellation icons bar */
 .cons-overlay {
   position: absolute;
-  left: 18px;
-  bottom: 14px;
+  left: 14px;
+  bottom: 12px;
   z-index: 4;
   display: flex;
-  gap: 7px;
+  gap: 6px;
   align-items: center;
 }
 
 .cons-orb {
   position: relative;
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
-  background: rgba(15, 20, 36, 0.78);
-  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  background: rgba(10, 16, 32, 0.78);
+  border: 1.5px solid rgba(255, 255, 255, 0.24);
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
 }
 
 .cons-orb.unlocked {
-  border-color: rgba(var(--accent-rgb), 0.92);
-  background: radial-gradient(circle, rgba(var(--accent-rgb), 0.38), rgba(15, 20, 36, 0.85));
-  box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.55);
+  border-color: rgba(var(--accent-rgb), 0.96);
+  background: radial-gradient(circle, rgba(var(--accent-rgb), 0.5), rgba(12, 18, 36, 0.85));
+  box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.65);
 }
 
 .cons-orb.locked {
-  opacity: 0.42;
-  filter: grayscale(0.75);
+  opacity: 0.48;
+  filter: grayscale(0.65);
 }
 
 .cons-orb img {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   object-fit: contain;
 }
 
+.cons-orb .cons-fallback-wrap {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .cons-orb .cons-num {
-  font-size: 13px;
-  font-weight: 800;
-  color: #e2e8f0;
+  position: relative;
+  z-index: 2;
+  font-size: 12px;
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
 }
 
 .cons-lock {
@@ -115,10 +129,10 @@
 .hero-right {
   position: relative;
   z-index: 4;
-  width: 386px;
+  width: 342px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .char-header {
@@ -137,9 +151,10 @@
   font-size: 32px;
   font-weight: 900;
   font-style: italic;
-  line-height: 1.08;
-  letter-spacing: 0.5px;
-  text-shadow: 0 3px 14px rgba(0, 0, 0, 0.7);
+  line-height: 1.06;
+  letter-spacing: 0.6px;
+  color: #ffffff;
+  text-shadow: 0 3px 14px rgba(0, 0, 0, 0.78), 0 0 2px rgba(0, 0, 0, 0.9);
 }
 
 .char-subline {
@@ -148,32 +163,35 @@
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  font-size: 12px;
-  color: var(--text-sub);
-  font-weight: 600;
+  font-size: 12.5px;
+  color: #eef4ff;
+  font-weight: 700;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.82);
 }
 
 .cons-pill {
-  padding: 1px 7px;
+  padding: 1.5px 7px;
   border-radius: 5px;
-  font-size: 11px;
-  font-weight: 800;
+  font-size: 11.5px;
+  font-weight: 900;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
 }
 
 .fetter-pill {
-  padding: 1px 6px;
+  padding: 1.5px 6px;
   border-radius: 5px;
-  font-size: 10px;
-  background: rgba(244, 114, 182, 0.2);
-  color: #fbcfe8;
-  border: 1px solid rgba(244, 114, 182, 0.35);
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(244, 114, 182, 0.28);
+  color: #ffe4f1;
+  border: 1px solid rgba(244, 114, 182, 0.5);
 }
 
 /* Real Talent Skill Orbs */
 .talents-bar {
   display: flex;
   justify-content: flex-end;
-  gap: 18px;
+  gap: 16px;
   padding: 2px 4px 2px 0;
 }
 
@@ -188,17 +206,18 @@
   position: absolute;
   top: -10px;
   z-index: 3;
-  width: 18px;
-  height: 14px;
+  width: 20px;
+  height: 15px;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6));
 }
 
 .talent-circle {
   width: 48px;
   height: 48px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(var(--accent-rgb), 0.36), rgba(14, 18, 34, 0.88));
-  border: 2px solid rgba(var(--accent-rgb), 0.78);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  background: radial-gradient(circle, rgba(var(--accent-rgb), 0.48), rgba(12, 18, 36, 0.86));
+  border: 2px solid rgba(var(--accent-rgb), 0.9);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.48), inset 0 0 8px rgba(255, 255, 255, 0.16);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -211,30 +230,40 @@
   object-fit: contain;
 }
 
+.talent-circle .t-fallback-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+
 .talent-circle .t-fallback {
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 800;
-  color: var(--text-main);
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
 }
 
 .talent-lv {
   margin-top: -8px;
   z-index: 2;
-  min-width: 28px;
+  min-width: 30px;
   text-align: center;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 900;
-  background: #141b2f;
-  border: 1.5px solid rgba(255, 255, 255, 0.24);
-  color: #f8fafc;
+  background: #10192d;
+  border: 1.5px solid rgba(255, 255, 255, 0.34);
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
 }
 
 .talent-lv.boosted {
   background: #0c4a6e;
-  border-color: #38bdf8;
-  color: #7dd3fc;
+  border-color: #5ce1ff;
+  color: #bae6fd;
 }
 
 .talent-lv.crowned {
@@ -244,21 +273,21 @@
 
 /* 8-row Attribute Table */
 .attr-card {
-  background: rgba(11, 15, 30, 0.52);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
   border-radius: 12px;
-  padding: 8px 14px;
-  backdrop-filter: blur(6px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  padding: 7px 12px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
 }
 
 .attr-row {
   display: grid;
-  grid-template-columns: 158px 1fr 78px;
+  grid-template-columns: 146px 1fr 72px;
   align-items: center;
-  padding: 4.5px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.72);
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.82);
 }
 
 .attr-row:last-child {
@@ -268,49 +297,50 @@
 .attr-label {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  color: #dbe4f3;
-  font-weight: 600;
+  gap: 6px;
+  font-size: 13.5px;
+  color: #edf4ff;
+  font-weight: 700;
 }
 
 .attr-icon {
   width: 15px;
   height: 15px;
   flex-shrink: 0;
-  opacity: 0.88;
+  opacity: 0.92;
 }
 
 .weight-tag {
-  font-size: 9.5px;
-  font-weight: 800;
+  font-size: 10px;
+  font-weight: 900;
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(var(--accent-rgb), 0.24);
-  color: #f1f5f9;
-  border: 1px solid rgba(var(--accent-rgb), 0.4);
+  background: rgba(var(--accent-rgb), 0.34);
+  color: #ffffff;
+  border: 1px solid rgba(var(--accent-rgb), 0.62);
 }
 
 .attr-total {
   text-align: right;
-  font-size: 16px;
-  font-weight: 800;
+  font-size: 16.5px;
+  font-weight: 900;
   color: #ffffff;
 }
 
 .attr-split {
   text-align: right;
-  font-size: 10px;
+  font-size: 10.5px;
   line-height: 1.22;
+  font-weight: 600;
 }
 
 .attr-base {
-  color: var(--text-sub);
+  color: #d6e2f5;
 }
 
 .attr-bonus {
   color: var(--green);
-  font-weight: 700;
+  font-weight: 800;
 }
 
 .source-strip {
@@ -318,34 +348,37 @@
   justify-content: flex-end;
   gap: 10px;
   font-size: 10.5px;
-  color: var(--text-muted);
+  font-weight: 600;
+  color: var(--text-sub);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.78);
   padding: 0 2px;
 }
 
 /* ====== Content Body ====== */
 .body-wrap {
-  padding: 0 20px;
+  padding: 0 14px;
 }
 
 /* Artifact Total Score Summary Bar */
 .score-bar {
-  background: rgba(12, 16, 30, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--bg-card-strong);
+  border: 1px solid var(--border-subtle);
   border-radius: 12px;
-  padding: 11px 15px;
+  padding: 10px 12px;
   display: grid;
-  grid-template-columns: 186px 1fr;
-  gap: 14px;
+  grid-template-columns: 152px 1fr;
+  gap: 10px;
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
 }
 
 .score-left {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding-right: 12px;
-  border-right: 1px solid rgba(255, 255, 255, 0.1);
+  gap: 10px;
+  padding-right: 8px;
+  border-right: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .score-metric {
@@ -354,15 +387,19 @@
 }
 
 .score-k {
-  font-size: 10.5px;
-  color: var(--text-muted);
-  margin-bottom: 1px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-sub);
+  margin-bottom: 2px;
+  white-space: nowrap;
 }
 
 .score-v {
   font-size: 27px;
   font-weight: 900;
   line-height: 1;
+  color: #ffffff;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
 }
 
 .score-grade {
@@ -375,28 +412,29 @@
 .substat-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 6px 10px;
+  gap: 5px 6px;
 }
 
 .sub-pill {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
-  padding: 2.5px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+  padding: 3px 5px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .sub-pill.muted {
-  opacity: 0.42;
+  opacity: 0.62;
 }
 
 .sub-roll {
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 900;
   color: var(--gold);
-  min-width: 24px;
+  min-width: 22px;
 }
 
 .sub-pill.muted .sub-roll {
@@ -404,34 +442,36 @@
 }
 
 .sub-name {
-  color: var(--text-sub);
+  color: #e6eefc;
+  font-weight: 600;
   margin-right: auto;
   margin-left: 3px;
 }
 
 .sub-val {
-  font-weight: 700;
-  color: var(--text-main);
+  font-weight: 800;
+  color: #ffffff;
 }
 
 /* ====== Weapon + 5 Artifacts Grid ====== */
 .equip-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
+  gap: 9px;
 }
 
 .equip-card {
   position: relative;
-  background: rgba(14, 19, 34, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 12px;
-  padding: 10px 11px;
+  background: var(--bg-card-strong);
+  border: 1px solid var(--border-subtle);
+  border-radius: 11px;
+  padding: 9px 10px;
   display: flex;
   flex-direction: column;
   gap: 5px;
   overflow: hidden;
-  min-height: 176px;
+  min-height: 174px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
 }
 
 /* Breakout artwork in top-right of each weapon/artifact card */
@@ -439,12 +479,12 @@
   position: absolute;
   right: -6px;
   top: -6px;
-  width: 78px;
-  height: 78px;
+  width: 74px;
+  height: 74px;
   z-index: 1;
   pointer-events: none;
-  -webkit-mask-image: radial-gradient(circle at 65% 35%, rgba(0,0,0,0.95) 38%, rgba(0,0,0,0) 82%);
-  mask-image: radial-gradient(circle at 65% 35%, rgba(0,0,0,0.95) 38%, rgba(0,0,0,0) 82%);
+  -webkit-mask-image: radial-gradient(circle at 65% 35%, rgba(0,0,0,0.96) 40%, rgba(0,0,0,0) 84%);
+  mask-image: radial-gradient(circle at 65% 35%, rgba(0,0,0,0.96) 40%, rgba(0,0,0,0) 84%);
 }
 
 .equip-art-bg img {
@@ -464,12 +504,13 @@
 
 .equip-title {
   font-size: 13.5px;
-  font-weight: 800;
-  color: #fff;
-  max-width: 152px;
+  font-weight: 900;
+  color: #ffffff;
+  max-width: 132px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.72);
 }
 
 .equip-meta-row {
@@ -480,46 +521,63 @@
 }
 
 .equip-score {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 900;
 }
 
 .lv-pill {
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 800;
-  background: rgba(0, 0, 0, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #e2e8f0;
+  background: rgba(0, 0, 0, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #f1f5f9;
 }
 
 .refine-pill {
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 10px;
-  font-weight: 800;
-  background: linear-gradient(135deg, rgba(246, 201, 99, 0.28), rgba(217, 119, 6, 0.35));
-  border: 1px solid rgba(246, 201, 99, 0.5);
+  font-size: 10.5px;
+  font-weight: 900;
+  background: linear-gradient(135deg, rgba(255, 209, 102, 0.34), rgba(217, 119, 6, 0.42));
+  border: 1px solid rgba(255, 209, 102, 0.62);
   color: var(--gold);
 }
 
 .weapon-stats-line {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 2px;
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 900;
   color: var(--gold);
-  background: rgba(0, 0, 0, 0.32);
+  background: rgba(0, 0, 0, 0.36);
   padding: 4px 7px;
   border-radius: 6px;
 }
 
 .weapon-effect {
+  font-size: 10.8px;
+  line-height: 1.44;
+  color: #dce7fa;
+  font-weight: 500;
+  margin-top: 2px;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.set-effect-box {
   font-size: 10.5px;
   line-height: 1.42;
-  color: var(--text-sub);
+  color: #d6e4fb;
+  background: rgba(255, 255, 255, 0.05);
+  border-left: 2.5px solid var(--green);
+  padding: 4px 6px;
+  border-radius: 0 5px 5px 0;
   margin-top: 2px;
 }
 
@@ -528,18 +586,18 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  padding-top: 4px;
-  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  padding-top: 5px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.14);
 }
 
 .set-badge {
-  font-size: 10px;
-  font-weight: 700;
+  font-size: 10.5px;
+  font-weight: 800;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(74, 222, 128, 0.14);
-  color: #86efac;
-  border: 1px solid rgba(74, 222, 128, 0.3);
+  background: rgba(110, 231, 183, 0.18);
+  color: #a7f3d0;
+  border: 1px solid rgba(110, 231, 183, 0.38);
 }
 
 .art-main {
@@ -547,16 +605,16 @@
   justify-content: space-between;
   align-items: center;
   padding: 4px 0 5px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 13px;
-  font-weight: 800;
-  color: #fff;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 13.5px;
+  font-weight: 900;
+  color: #ffffff;
 }
 
 .art-subs {
   display: flex;
   flex-direction: column;
-  gap: 3.5px;
+  gap: 4px;
   margin-top: 2px;
 }
 
@@ -564,11 +622,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #f1f6ff;
 }
 
 .art-sub-row.muted {
-  opacity: 0.42;
+  opacity: 0.64;
+  color: #cbd8ee;
 }
 
 .sub-left {
@@ -578,18 +639,19 @@
 }
 
 .roll-badge {
-  font-size: 9.5px;
-  font-weight: 800;
-  padding: 0 4px;
+  font-size: 10px;
+  font-weight: 900;
+  padding: 0.5px 4px;
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.11);
   color: var(--gold);
   min-width: 24px;
   text-align: center;
 }
 
 .art-sub-row.muted .roll-badge {
-  color: var(--text-muted);
+  color: var(--text-sub);
+  background: rgba(255, 255, 255, 0.07);
 }
 
 .arrows {
@@ -599,37 +661,40 @@
 }
 
 .sub-right {
-  font-weight: 700;
-  color: #f8fafc;
+  font-weight: 800;
+  color: #ffffff;
 }
 
 /* ====== Damage Calculation Table (Miao-Plugin Style) ====== */
 .dmg-card {
-  margin-top: 12px;
-  background: rgba(12, 16, 30, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  margin-top: 10px;
+  background: var(--bg-card-strong);
+  border: 1px solid var(--border-subtle);
   border-radius: 12px;
   overflow: hidden;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
 }
 
 .dmg-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 9px 14px;
-  background: rgba(var(--accent-rgb), 0.16);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 9px 13px;
+  background: rgba(var(--accent-rgb), 0.24);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .dmg-title {
-  font-size: 14px;
-  font-weight: 800;
-  color: #fff;
+  font-size: 14.5px;
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
 }
 
 .dmg-hint {
   font-size: 11px;
-  color: var(--text-sub);
+  font-weight: 600;
+  color: #e4eeff;
 }
 
 .dmg-table {
@@ -638,29 +703,30 @@
 }
 
 .dmg-table th {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-muted);
-  padding: 7px 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-sub);
+  padding: 7px 13px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   text-align: left;
 }
 
 .dmg-table th.num,
 .dmg-table td.num {
   text-align: right;
-  width: 138px;
+  width: 124px;
 }
 
 .dmg-table td {
-  padding: 8px 14px;
-  font-size: 13px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  color: #e2e8f0;
+  padding: 8px 13px;
+  font-size: 13.5px;
+  font-weight: 600;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  color: #f1f6ff;
 }
 
 .dmg-table tr:nth-child(even) td {
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .dmg-table tr:last-child td {
@@ -668,26 +734,31 @@
 }
 
 .dmg-val-crit {
-  font-size: 15.5px;
+  font-size: 16px;
   font-weight: 900;
   font-style: italic;
-  color: #fff;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
 }
 
 .dmg-val-avg {
-  font-size: 15.5px;
+  font-size: 16px;
   font-weight: 900;
   font-style: italic;
   color: var(--gold);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
 }
 
 .dmg-foot {
-  padding: 6px 14px;
-  background: rgba(0, 0, 0, 0.25);
+  padding: 6px 13px;
+  background: rgba(0, 0, 0, 0.28);
   display: flex;
   justify-content: space-between;
-  font-size: 10.5px;
-  color: var(--text-muted);
+  align-items: center;
+  gap: 14px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-sub);
 }
 </style>
 </head>
@@ -707,7 +778,12 @@
         {% if c.uri %}
         <img src="{{ c.uri }}" alt="C{{ c.index }}" />
         {% else %}
-        <span class="cons-num">{{ c.index }}</span>
+        <div class="cons-fallback-wrap">
+          <svg style="position:absolute;inset:0;opacity:0.42;" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.6">
+            <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/>
+          </svg>
+          <span class="cons-num">{{ c.index }}</span>
+        </div>
         {% endif %}
         {% if not c.unlocked %}
         <div class="cons-lock">
@@ -751,7 +827,18 @@
             {% if t.uri %}
             <img src="{{ t.uri }}" alt="{{ t.label }}" />
             {% else %}
-            <span class="t-fallback">{{ t.label }}</span>
+            <div class="t-fallback-wrap">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                {% if loop.index0 == 0 %}
+                <path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/>
+                {% elif loop.index0 == 1 %}
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                {% else %}
+                <path d="M12 2l2.8 6.8L22 12l-7.2 3.2L12 22l-2.8-6.8L2 12l7.2-3.2z"/>
+                {% endif %}
+              </svg>
+              <span class="t-fallback">{{ t.label }}</span>
+            </div>
             {% endif %}
           </div>
           <div class="talent-lv {{ 'boosted' if t.bonus_level > 0 else ('crowned' if t.is_crowned else '') }}">{{ t.level }}</div>
@@ -834,6 +921,12 @@
           </div>
           {% if weapon.effect_summary %}
           <div class="weapon-effect">{{ weapon.effect_summary }}</div>
+          {% elif set_bonuses_detail %}
+          <div class="set-effect-box">
+            {% for sb in set_bonuses_detail[:2] %}
+            <div><strong>{{ sb.name }}({{ sb.count }}件)</strong>{% if sb.effect %}：{{ sb.effect }}{% endif %}</div>
+            {% endfor %}
+          </div>
           {% endif %}
           {% if set_bonuses %}
           <div class="set-badges">

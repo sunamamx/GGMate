@@ -194,7 +194,7 @@ class RenderConfig(BaseModel):
     enabled: bool = True
     assets_dir: str = "./data/render_assets"
     meta_dir: str = "./data/meta"
-    device_scale_factor: float = 2.0
+    device_scale_factor: float = 2.5
     max_concurrency: int = 2
     idle_timeout_seconds: int = 300
     timeout_ms: int = 15000

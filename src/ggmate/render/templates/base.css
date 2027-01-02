@@ -1,4 +1,4 @@
-/* GGMate v3 High-Readability Visual Card Design System (2x Retina) */
+/* GGMate v3 High-Readability Visual Card Design System (2.5x Retina + Dynamic Element Themes) */
 
 * {
   box-sizing: border-box;
@@ -7,29 +7,34 @@
 }
 
 :root {
-  --bg-deep: #0b101d;
-  --bg-card: rgba(15, 22, 38, 0.78);
-  --bg-card-strong: rgba(11, 17, 30, 0.88);
-  --bg-panel: rgba(255, 255, 255, 0.055);
-  --border-subtle: rgba(255, 255, 255, 0.11);
-  --border-bright: rgba(255, 255, 255, 0.22);
-  --text-main: #f3f6fc;
-  --text-sub: #b2c0d6;
-  --text-muted: #76859f;
-  --gold: #f6c963;
-  --green: #4ade80;
-  --cyan: #38bdf8;
-  --red: #f87171;
-  --accent: #a78bfa;
-  --accent-rgb: 167, 139, 250;
+  --bg-deep: #0c1428;
+  --bg-top: #1d3560;
+  --bg-mid: #122342;
+  --bg-bot: #0c1730;
+  --bg-card: rgba(11, 20, 38, 0.72);
+  --bg-card-strong: rgba(9, 16, 32, 0.84);
+  --bg-panel: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.16);
+  --border-bright: rgba(255, 255, 255, 0.28);
+  --text-main: #ffffff;
+  --text-sub: #d2def2;
+  --text-muted: #98abc8;
+  --gold: #ffd166;
+  --green: #6ee7b7;
+  --cyan: #5ce1ff;
+  --red: #ff7b7b;
+  --accent: #60a5fa;
+  --accent-rgb: 96, 165, 250;
+  --accent-secondary-rgb: 56, 189, 248;
 }
 
 html,
 body {
   background: var(--bg-deep);
   color: var(--text-main);
-  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
   -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
   font-variant-numeric: tabular-nums;
 }
 
@@ -37,24 +42,121 @@ body {
   position: relative;
   overflow: hidden;
   background:
-    radial-gradient(ellipse at 12% 0%, rgba(var(--accent-rgb), 0.34), transparent 52%),
-    radial-gradient(ellipse at 88% 15%, rgba(56, 189, 248, 0.16), transparent 46%),
-    radial-gradient(ellipse at 50% 100%, rgba(var(--accent-rgb), 0.18), transparent 56%),
-    linear-gradient(180deg, #101627 0%, #0b101d 50%, #0e1424 100%);
+    radial-gradient(ellipse 90% 42% at 18% 6%, rgba(var(--accent-rgb), 0.52), transparent 62%),
+    radial-gradient(ellipse 75% 36% at 88% 18%, rgba(var(--accent-secondary-rgb), 0.32), transparent 58%),
+    radial-gradient(ellipse 95% 40% at 50% 98%, rgba(var(--accent-rgb), 0.26), transparent 60%),
+    linear-gradient(180deg, var(--bg-top) 0%, var(--bg-mid) 46%, var(--bg-bot) 100%);
 }
 
-/* Element accent palettes + rich thematic atmosphere */
-.elem-Pyro, .elem-Fire { --accent: #ff6b4a; --accent-rgb: 255, 107, 74; }
-.elem-Hydro { --accent: #38bdf8; --accent-rgb: 56, 189, 248; }
-.elem-Anemo, .elem-Wind { --accent: #34d399; --accent-rgb: 52, 211, 153; }
-.elem-Electro, .elem-Lightning { --accent: #c084fc; --accent-rgb: 192, 132, 252; }
-.elem-Dendro { --accent: #84cc16; --accent-rgb: 132, 204, 22; }
-.elem-Cryo, .elem-Ice { --accent: #67e8f9; --accent-rgb: 103, 232, 249; }
-.elem-Geo { --accent: #facc15; --accent-rgb: 250, 204, 21; }
-.elem-Quantum { --accent: #818cf8; --accent-rgb: 129, 140, 248; }
-.elem-Imaginary { --accent: #fbbf24; --accent-rgb: 251, 191, 36; }
-.elem-Physical { --accent: #cbd5e1; --accent-rgb: 203, 213, 225; }
-.elem-Default { --accent: #60a5fa; --accent-rgb: 96, 165, 250; }
+/* Element dynamic themes: distinct background gradients + accent palettes */
+.elem-Pyro, .elem-Fire {
+  --accent: #ff7355;
+  --accent-rgb: 255, 115, 85;
+  --accent-secondary-rgb: 251, 146, 60;
+  --bg-top: #521d1b;
+  --bg-mid: #311417;
+  --bg-bot: #1e0d12;
+  --bg-card: rgba(34, 14, 18, 0.74);
+  --bg-card-strong: rgba(26, 11, 14, 0.84);
+}
+.elem-Hydro {
+  --accent: #4cc9ff;
+  --accent-rgb: 76, 201, 255;
+  --accent-secondary-rgb: 99, 148, 255;
+  --bg-top: #1d4e89;
+  --bg-mid: #163664;
+  --bg-bot: #102447;
+  --bg-card: rgba(12, 26, 52, 0.72);
+  --bg-card-strong: rgba(10, 21, 43, 0.84);
+}
+.elem-Anemo, .elem-Wind {
+  --accent: #3ee6b5;
+  --accent-rgb: 62, 230, 181;
+  --accent-secondary-rgb: 56, 189, 248;
+  --bg-top: #134e4a;
+  --bg-mid: #0f383a;
+  --bg-bot: #0b2429;
+  --bg-card: rgba(10, 32, 34, 0.74);
+  --bg-card-strong: rgba(8, 25, 28, 0.84);
+}
+.elem-Electro, .elem-Lightning {
+  --accent: #c78aff;
+  --accent-rgb: 199, 138, 255;
+  --accent-secondary-rgb: 129, 140, 248;
+  --bg-top: #3f2268;
+  --bg-mid: #281748;
+  --bg-bot: #180f30;
+  --bg-card: rgba(24, 15, 46, 0.74);
+  --bg-card-strong: rgba(18, 11, 36, 0.85);
+}
+.elem-Dendro {
+  --accent: #8fe830;
+  --accent-rgb: 143, 232, 48;
+  --accent-secondary-rgb: 52, 211, 153;
+  --bg-top: #264d1d;
+  --bg-mid: #1a3619;
+  --bg-bot: #112414;
+  --bg-card: rgba(16, 34, 18, 0.74);
+  --bg-card-strong: rgba(12, 26, 14, 0.84);
+}
+.elem-Cryo, .elem-Ice {
+  --accent: #7ceeff;
+  --accent-rgb: 124, 238, 255;
+  --accent-secondary-rgb: 147, 197, 253;
+  --bg-top: #1d4e6d;
+  --bg-mid: #153752;
+  --bg-bot: #0f243a;
+  --bg-card: rgba(13, 30, 48, 0.72);
+  --bg-card-strong: rgba(10, 23, 38, 0.84);
+}
+.elem-Geo {
+  --accent: #ffd046;
+  --accent-rgb: 255, 208, 70;
+  --accent-secondary-rgb: 245, 158, 11;
+  --bg-top: #523b16;
+  --bg-mid: #362712;
+  --bg-bot: #21180d;
+  --bg-card: rgba(34, 24, 12, 0.74);
+  --bg-card-strong: rgba(26, 18, 9, 0.85);
+}
+.elem-Quantum {
+  --accent: #8b93ff;
+  --accent-rgb: 139, 147, 255;
+  --accent-secondary-rgb: 168, 85, 247;
+  --bg-top: #28286b;
+  --bg-mid: #1b1b4a;
+  --bg-bot: #121233;
+  --bg-card: rgba(18, 18, 50, 0.74);
+  --bg-card-strong: rgba(14, 14, 40, 0.85);
+}
+.elem-Imaginary {
+  --accent: #ffd24c;
+  --accent-rgb: 255, 210, 76;
+  --accent-secondary-rgb: 251, 191, 36;
+  --bg-top: #524018;
+  --bg-mid: #352912;
+  --bg-bot: #211a0d;
+  --bg-card: rgba(34, 26, 12, 0.74);
+  --bg-card-strong: rgba(26, 20, 9, 0.85);
+}
+.elem-Physical {
+  --accent: #cbd5e1;
+  --accent-rgb: 203, 213, 225;
+  --accent-secondary-rgb: 148, 163, 184;
+  --bg-top: #334155;
+  --bg-mid: #232e3f;
+  --bg-bot: #161e2b;
+  --bg-card: rgba(22, 30, 44, 0.74);
+  --bg-card-strong: rgba(16, 22, 34, 0.84);
+}
+.elem-Default {
+  --accent: #60a5fa;
+  --accent-rgb: 96, 165, 250;
+  --accent-secondary-rgb: 56, 189, 248;
+  --bg-top: #1d3560;
+  --bg-mid: #132544;
+  --bg-bot: #0c172e;
+}
 
 /* Authentic Genshin Rarity Gradients */
 .rarity-5 {

@@ -20,7 +20,7 @@ from ggmate.render.engine import CardRenderer, build_svg_placeholder
 
 ENKA_UI_BASES = (
     "https://enka.network/ui/{icon}.png",
-    "https://profile.microgg.cn/ui/{icon}.png",
+    "https://gi.yatta.moe/assets/UI/{icon}.png",
 )
 STARRAIL_RES_BASE = "https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/{icon}"
 
@@ -54,7 +54,14 @@ def _icon_urls(game: str, icon: str) -> list[str]:
         return [icon]
     if game == "hsr":
         return [STARRAIL_RES_BASE.format(icon=icon.lstrip("/"))]
-    return [tpl.format(icon=icon) for tpl in ENKA_UI_BASES]
+    norm = icon.strip()
+    if norm.startswith("/ui/"):
+        norm = norm[4:]
+    elif norm.startswith("ui/"):
+        norm = norm[3:]
+    if norm.lower().endswith(".png"):
+        norm = norm[:-4]
+    return [tpl.format(icon=norm) for tpl in ENKA_UI_BASES]
 
 
 def _short_set_tag(char: dict[str, Any]) -> str:

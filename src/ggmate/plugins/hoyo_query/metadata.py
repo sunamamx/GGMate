@@ -228,8 +228,26 @@ _POPULAR_SKILL_CONST_ICONS: dict[str, tuple[list[str], list[str]]] = {
         [],
     ),
     "10000106": (
-        ["Skill_A_04", "Skill_S_Mavuika_01", "Skill_E_Mavuika_01_HD"],
-        [],
+        ["Skill_A_04", "Skill_S_Mavuika_01", "Skill_E_Mavuika_01"],
+        [
+            "UI_Talent_S_Mavuika_01",
+            "UI_Talent_S_Mavuika_02",
+            "UI_Talent_U_Mavuika_01",
+            "UI_Talent_S_Mavuika_03",
+            "UI_Talent_U_Mavuika_02",
+            "UI_Talent_S_Mavuika_04",
+        ],
+    ),
+    "10000125": (
+        ["Skill_A_Catalyst_MD", "Skill_S_Columbina_01", "Skill_E_Columbina_01"],
+        [
+            "UI_Talent_S_Columbina_01",
+            "UI_Talent_S_Columbina_02",
+            "UI_Talent_U_Columbina_01",
+            "UI_Talent_S_Columbina_03",
+            "UI_Talent_U_Columbina_02",
+            "UI_Talent_S_Columbina_04",
+        ],
     ),
 }
 
@@ -460,12 +478,12 @@ class GameMetadataStore:
     HAKUSH_WEAPON_URL = "https://api.hakush.in/gi/data/weapon.json"
     HAKUSH_ARTIFACT_URL = "https://api.hakush.in/gi/data/artifact.json"
     ENKA_CHAR_URLS = (
-        "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/characters.json",
-        "https://ghfast.top/https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/characters.json",
+        "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/gi/avatars.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/gi/avatars.json",
     )
     ENKA_LOC_URLS = (
-        "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/loc.json",
-        "https://ghfast.top/https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/loc.json",
+        "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/gi/locs.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/gi/locs.json",
     )
     CACHE_TTL_SECONDS = 86400.0
     MISS_SYNC_COOLDOWN_SECONDS = 600.0
@@ -568,6 +586,31 @@ class GameMetadataStore:
     def is_equip_cache_stale(self) -> bool:
         return not self._is_file_fresh(self.meta_dir / "genshin_equip_zh.json")
 
+    def is_enka_char_cache_stale(self) -> bool:
+        chars_file = self.meta_dir / "enka_characters.json"
+        if not self._is_file_fresh(chars_file):
+            return True
+        try:
+            # Legacy store/characters.json (~68KB) lacks 5.x/6.x avatars; gi/avatars.json is ~360KB+
+            return chars_file.stat().st_size < 120_000
+        except OSError:
+            return True
+
+    @staticmethod
+    def _normalize_enka_icon(raw: Any) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        if text.startswith("/ui/"):
+            text = text[4:]
+        elif text.startswith("ui/"):
+            text = text[3:]
+        for ext in (".png", ".webp", ".jpg", ".jpeg"):
+            if text.lower().endswith(ext):
+                text = text[: -len(ext)]
+                break
+        return text
+
     def _merge_enka_characters(self, raw_chars: dict[str, Any]) -> None:
         elem_map = {
             "Fire": "Pyro",
@@ -582,19 +625,24 @@ class GameMetadataStore:
             if not isinstance(entry, dict):
                 continue
             cid = str(raw_id).split("-")[0]
-            side_icon = str(entry.get("SideIconName") or "")
+            side_icon = self._normalize_enka_icon(entry.get("SideIconName"))
             icon = side_icon.replace("UI_AvatarIcon_Side_", "UI_AvatarIcon_") if side_icon else ""
             elem = elem_map.get(str(entry.get("Element") or ""), "Default")
             name_hash = str(entry.get("NameTextMapHash") or "")
             loc_name = self.loc_zh.get(name_hash, "")
-            raw_consts = [str(c) for c in (entry.get("Consts") or []) if c]
+            raw_consts = [
+                norm
+                for c in (entry.get("Consts") or [])
+                if (norm := self._normalize_enka_icon(c))
+            ]
             raw_skills_map = entry.get("Skills") or {}
             skill_order = [str(sid) for sid in (entry.get("SkillOrder") or [])]
             raw_proud_map = {str(k): str(v) for k, v in (entry.get("ProudMap") or {}).items()}
             raw_skill_icons = [
-                str(raw_skills_map.get(sid) or "")
+                norm
                 for sid in skill_order[:3]
                 if sid in raw_skills_map
+                and (norm := self._normalize_enka_icon(raw_skills_map.get(sid)))
             ]
             quality = str(entry.get("QualityType") or "")
             rarity = 4 if "PURPLE" in quality else (5 if "ORANGE" in quality else (4 if cid in FOUR_STAR_CHAR_IDS else 5))
@@ -790,13 +838,13 @@ class GameMetadataStore:
             return True
 
     def trigger_background_equip_sync(self, *, reason: str = "stale") -> bool:
-        """Schedule a non-blocking debounced equip metadata refresh if inside a running loop."""
+        """Schedule a non-blocking debounced equip & Enka character metadata refresh."""
         now = time.monotonic()
         if reason == "miss":
             if (now - self._last_miss_sync) < self.MISS_SYNC_COOLDOWN_SECONDS:
                 return False
             self._last_miss_sync = now
-        elif not self.is_equip_cache_stale():
+        elif not self.is_equip_cache_stale() and not self.is_enka_char_cache_stale():
             return False
 
         if self._bg_sync_task is not None and not self._bg_sync_task.done():
@@ -808,9 +856,9 @@ class GameMetadataStore:
 
         async def _runner() -> bool:
             try:
-                return await self.sync_equip_metadata(force=(reason == "miss"), timeout=10.0)
+                return await self.sync_enka_metadata(force=(reason == "miss"), timeout=15.0)
             except Exception as exc:
-                logger.debug("Background equip metadata sync failed: %s", exc)
+                logger.debug("Background metadata sync failed: %s", exc)
                 return False
 
         self._bg_sync_task = loop.create_task(_runner())
@@ -830,8 +878,10 @@ class GameMetadataStore:
             http_client=http_client,
         )
         loc_file = self.meta_dir / "enka_loc_zh.json"
+        need_loc = force or not (self._is_file_fresh(loc_file) and self.loc_zh)
+        need_chars = force or self.is_enka_char_cache_stale()
         now = time.monotonic()
-        if not force and self._is_file_fresh(loc_file) and self.loc_zh:
+        if not need_loc and not need_chars:
             return equip_updated
 
         self.meta_dir.mkdir(parents=True, exist_ok=True)
@@ -839,34 +889,36 @@ class GameMetadataStore:
         client = http_client or httpx.AsyncClient(timeout=timeout, follow_redirects=True)
         updated = equip_updated
         try:
-            for url in self.ENKA_LOC_URLS:
-                try:
-                    resp = await client.get(url)
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        zh = data.get("zh-cn") or data.get("chs") or {}
-                        if isinstance(zh, dict) and zh:
-                            self.loc_zh = {str(k): str(v) for k, v in zh.items()}
-                            self._write_json_atomic(loc_file, self.loc_zh)
-                            updated = True
-                            break
-                except Exception as exc:
-                    logger.debug("Enka loc sync from %s failed: %s", url, exc)
-                    continue
+            if need_loc:
+                for url in self.ENKA_LOC_URLS:
+                    try:
+                        resp = await client.get(url)
+                        if resp.status_code == 200:
+                            data = resp.json()
+                            zh = data.get("zh-cn") or data.get("chs") or {}
+                            if isinstance(zh, dict) and zh:
+                                self.loc_zh = {str(k): str(v) for k, v in zh.items()}
+                                self._write_json_atomic(loc_file, self.loc_zh)
+                                updated = True
+                                break
+                    except Exception as exc:
+                        logger.debug("Enka loc sync from %s failed: %s", url, exc)
+                        continue
 
-            for url in self.ENKA_CHAR_URLS:
-                try:
-                    resp = await client.get(url)
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        if isinstance(data, dict) and data:
-                            self._write_json_atomic(self.meta_dir / "enka_characters.json", data)
-                            self._merge_enka_characters(data)
-                            updated = True
-                            break
-                except Exception as exc:
-                    logger.debug("Enka characters sync from %s failed: %s", url, exc)
-                    continue
+            if need_chars:
+                for url in self.ENKA_CHAR_URLS:
+                    try:
+                        resp = await client.get(url)
+                        if resp.status_code == 200:
+                            data = resp.json()
+                            if isinstance(data, dict) and data:
+                                self._write_json_atomic(self.meta_dir / "enka_characters.json", data)
+                                self._merge_enka_characters(data)
+                                updated = True
+                                break
+                    except Exception as exc:
+                        logger.debug("Enka characters sync from %s failed: %s", url, exc)
+                        continue
         finally:
             if owned:
                 await client.aclose()

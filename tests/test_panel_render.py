@@ -954,3 +954,66 @@ async def test_panel_list_card_heals_and_keeps_full_weapon_name(tmp_path: Path) 
     assert "晨星4" in html
     assert "Catalyst_Fossil" not in html
 
+
+@pytest.mark.asyncio
+async def test_enka_gi_avatars_icon_normalization_and_sync(tmp_path: Path) -> None:
+    from ggmate.plugins.hoyo_query.cards import _icon_urls
+
+    # Pre-seed fresh loc file and tiny legacy characters.json (should be treated as stale)
+    (tmp_path / "enka_loc_zh.json").write_text('{"1888371106": "哥伦比娅"}', encoding="utf-8")
+    (tmp_path / "enka_characters.json").write_text('{"10000002": {}}', encoding="utf-8")
+
+    gi_avatars_payload = {
+        "10000125": {
+            "Element": "Water",
+            "SideIconName": "/ui/UI_AvatarIcon_Side_Columbina.png",
+            "Consts": [
+                "/ui/UI_Talent_S_Columbina_01.png",
+                "/ui/UI_Talent_S_Columbina_02.png",
+                "/ui/UI_Talent_U_Columbina_01.png",
+                "/ui/UI_Talent_S_Columbina_03.png",
+                "/ui/UI_Talent_U_Columbina_02.png",
+                "/ui/UI_Talent_S_Columbina_04.png",
+            ],
+            "SkillOrder": [11251, 11252, 11255],
+            "Skills": {
+                "11251": "/ui/Skill_A_Catalyst_MD.png",
+                "11252": "/ui/Skill_S_Columbina_01.png",
+                "11255": "/ui/Skill_E_Columbina_01.png",
+            },
+            "ProudMap": {"11251": 12531, "11252": 12532, "11255": 12539},
+            "QualityType": "QUALITY_ORANGE",
+        }
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "gi/avatars.json" in url:
+            return httpx.Response(200, json=gi_avatars_payload)
+        return httpx.Response(404)
+
+    store = GameMetadataStore(meta_dir=tmp_path)
+    assert store.is_enka_char_cache_stale() is True
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        updated = await store.sync_enka_metadata(http_client=client)
+
+    assert updated is True
+    columbina = store.get_character("10000125")
+    assert columbina is not None
+    assert columbina.const_icons[0] == "UI_Talent_S_Columbina_01"
+    assert len(columbina.const_icons) == 6
+    assert columbina.skill_icons == [
+        "Skill_A_Catalyst_MD",
+        "Skill_S_Columbina_01",
+        "Skill_E_Columbina_01",
+    ]
+    assert columbina.proud_map["11252"] == "12532"
+
+    urls = _icon_urls("genshin", "/ui/UI_Talent_S_Columbina_01.png")
+    assert urls == [
+        "https://enka.network/ui/UI_Talent_S_Columbina_01.png",
+        "https://gi.yatta.moe/assets/UI/UI_Talent_S_Columbina_01.png",
+    ]
+
+

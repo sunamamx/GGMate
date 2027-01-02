@@ -681,7 +681,10 @@ class HoyoQueryPlugin(BasePlugin):
             panel = client.parse_showcase(uid, raw)
         else:
             client = self._get_enka()
-            if client._http is None and client.meta_store.is_equip_cache_stale():
+            if client._http is None and (
+                client.meta_store.is_equip_cache_stale()
+                or client.meta_store.is_enka_char_cache_stale()
+            ):
                 if not client.meta_store.weapons_by_icon:
                     try:
                         await client.meta_store.sync_equip_metadata(timeout=4.0)
@@ -717,6 +720,11 @@ class HoyoQueryPlugin(BasePlugin):
                     or any(
                         isinstance(a, dict) and a.get("icon") and not a.get("set_name")
                         for a in (ch.get("artifacts") or [])
+                    )
+                    or (
+                        (meta := meta_store.get_character(str(ch.get("id") or ""))) is None
+                        or not meta.const_icons
+                        or not meta.skill_icons
                     )
                     for ch in healed_chars
                 )

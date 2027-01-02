@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **100 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **101 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -117,6 +117,9 @@
   - **高 DPI 与字体锐化（`src/ggmate/render/engine.py`、`src/ggmate/config.py`、`config.example.yaml`）**：将默认 `render.device_scale_factor` 由 `2.0` 提升至 `2.5`，移除 Chromium 启动参数 `--font-render-hinting=none` 避免 Linux 环境下 CJK 字体笔画偏细；`base.css` 启用 `text-rendering: geometricPrecision` 并提亮副文本/弱化文本对比度。
   - **全元素动态渐变主题底色（`src/ggmate/render/templates/base.css`、`character_detail.html`、`artifact_detail.html`）**：对标 Miao-Plugin 视觉风格，为原神与星铁全部 10+ 种元素（火/水/风/雷/草/冰/岩/量子/虚数/物理）配置独立的背景渐变、卡片半透明底色与高亮光晕 CSS 变量，统一应用至角色详情卡与圣遗物详情卡。
   - **紧凑高可读排版与信息补全（`character_detail.html`、`artifact_detail.html`、`src/ggmate/plugins/hoyo_query/cards.py`、`metadata.py`）**：将角色详情卡与圣遗物详情卡视口宽度由 `720px` 收缩至 `620px` 以提升移动端/QQ 压缩后的文字相对字号与清晰度；拉高弱化副词条透明度（`0.42 → 0.64`）；补全武器卡套装效果兜底说明、SVG 纹章天赋/命座兜底图标、圣遗物套装名·部位标题拼接与 `Catalyst_Brisingamen`（帷间夜曲）/ `15043` / `15044` 离线元数据；全量 `pytest` 100 passed、`ruff` 0 告警，并通过水/火双元素本地 Chromium 2.5× 渲染图肉眼验收。
+- **Enka 新角色元数据迁移与图标 CDN 容错修复（已上线 `zzh`）**：
+  - **Enka 角色与本地化数据源升级（`src/ggmate/plugins/hoyo_query/metadata.py`）**：将已停更的 `store/characters.json`（仅 68 KB，缺失 5.x/6.x 角色）与 15 MB `store/loc.json` 迁移至新版 `store/gi/avatars.json`（~369 KB）与 `store/gi/locs.json`（~267 KB）；新增 `_normalize_enka_icon()` 兼容新版 `/ui/<IconName>.png` 路径格式；新增 `is_enka_char_cache_stale()`（自动识别 `<120 KB` 旧版缓存触发无感升级）并解耦 `sync_enka_metadata()` 中 `need_loc` 与 `need_chars` 的刷新判断，同时补齐 `10000106`（玛薇卡）与 `10000125`（少女/哥伦比娅）离线命座与技能图标兜底。
+  - **后台同步触发与图标双源 CDN（`src/ggmate/plugins/hoyo_query/plugin.py`、`cards.py`）**：`fetch_panel()` 新增角色缓存过期与缺失 `const_icons`/`skill_icons` 检测以触发防抖后台同步；将已失效的 `profile.microgg.cn/ui/` 备用图标源替换为可用度实测 200 OK 的 `gi.yatta.moe/assets/UI/`，并在 `_icon_urls()` 增加 `/ui/` 与 `.png` 剥离防护；新增回归测试 `test_enka_gi_avatars_icon_normalization_and_sync`（`tests/test_panel_render.py`），全量 `pytest` 增至 **101 passed**，`ruff` 0 告警。
 
 ---
 

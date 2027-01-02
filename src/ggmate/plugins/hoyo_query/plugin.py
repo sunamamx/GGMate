@@ -36,6 +36,8 @@ from ggmate.plugins.hoyo_query.metadata import (
     PROP_META,
     GameMetadataStore,
     get_metadata_store,
+    heal_character_equipment,
+    is_unresolved_weapon_name,
 )
 from ggmate.plugins.hoyo_query.scoring import score_character_artifacts
 from ggmate.render.engine import CardRenderer
@@ -237,11 +239,15 @@ class EnkaGenshinClient:
                         sub_val = w_stats[1].get("statValue", 0)
                         sub_is_pct = s_pct
                     w_icon = str(flat.get("icon") or "")
+                    w_item_id = eq.get("itemId")
+                    w_name_hash = flat.get("nameTextMapHash")
                     w_name, w_rarity_meta, w_effect = self.meta_store.resolve_weapon_meta(
-                        w_icon, flat.get("nameTextMapHash")
+                        w_icon, w_name_hash, item_id=w_item_id
                     )
                     w_rarity = int(flat.get("rankLevel") or w_rarity_meta)
                     weapon_info = {
+                        "item_id": str(w_item_id) if w_item_id is not None else "",
+                        "name_hash": str(w_name_hash) if w_name_hash is not None else "",
                         "name": w_name,
                         "level": int(w.get("level", 1)),
                         "refinement": int(affix_lv),
@@ -275,8 +281,9 @@ class EnkaGenshinClient:
                         )
 
                     art_icon = str(flat.get("icon") or "")
+                    set_name_hash = flat.get("setNameTextMapHash")
                     set_name, set_eff = self.meta_store.resolve_artifact_set(
-                        art_icon, flat.get("setNameTextMapHash")
+                        art_icon, set_name_hash
                     )
                     if set_name:
                         set_counter[set_name] += 1
@@ -291,6 +298,7 @@ class EnkaGenshinClient:
                             "slot_label": slot_label,
                             "name": art_name,
                             "set_name": set_name,
+                            "set_name_hash": str(set_name_hash) if set_name_hash is not None else "",
                             "level": max(0, int(rel.get("level", 1)) - 1),
                             "rarity": int(flat.get("rankLevel") or 5),
                             "icon": art_icon,
@@ -673,11 +681,14 @@ class HoyoQueryPlugin(BasePlugin):
             panel = client.parse_showcase(uid, raw)
         else:
             client = self._get_enka()
-            if client._http is None and not client.meta_store.loc_zh:
-                try:
-                    await client.meta_store.sync_enka_metadata(timeout=5.0)
-                except Exception as exc:
-                    logger.debug("Best-effort Enka loc sync skipped: %s", exc)
+            if client._http is None and client.meta_store.is_equip_cache_stale():
+                if not client.meta_store.weapons_by_icon:
+                    try:
+                        await client.meta_store.sync_equip_metadata(timeout=4.0)
+                    except Exception as exc:
+                        logger.debug("Best-effort equip metadata sync skipped: %s", exc)
+                else:
+                    client.meta_store.trigger_background_equip_sync(reason="stale")
             raw = await client.fetch_uid(uid)
             panel = client.parse_showcase(uid, raw)
 
@@ -687,6 +698,30 @@ class HoyoQueryPlugin(BasePlugin):
                 panel = await cache_store.merge_panel(panel)
             except Exception as exc:
                 logger.warning("Failed to merge panel cache for %s/%s: %s", game, uid, exc)
+
+        if game == "genshin":
+            meta_store = self._get_meta_store()
+            chars = panel.get("characters") or []
+            healed_chars = [
+                heal_character_equipment(ch, meta_store, game=game)
+                for ch in chars
+            ]
+            panel["characters"] = healed_chars
+            if self._get_enka()._http is None:
+                has_miss = any(
+                    (
+                        isinstance(ch.get("weapon"), dict)
+                        and (ch["weapon"].get("icon") or ch["weapon"].get("item_id"))
+                        and is_unresolved_weapon_name(ch["weapon"].get("name"))
+                    )
+                    or any(
+                        isinstance(a, dict) and a.get("icon") and not a.get("set_name")
+                        for a in (ch.get("artifacts") or [])
+                    )
+                    for ch in healed_chars
+                )
+                if has_miss:
+                    meta_store.trigger_background_equip_sync(reason="miss")
         return panel
 
     async def _try_render_panel_image(

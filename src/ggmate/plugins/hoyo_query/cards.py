@@ -13,6 +13,7 @@ from ggmate.plugins.hoyo_query.metadata import (
     TALENT_BOOK_ICONS,
     GameMetadataStore,
     get_metadata_store,
+    heal_character_equipment,
 )
 from ggmate.plugins.hoyo_query.scoring import score_character_artifacts
 from ggmate.render.engine import CardRenderer, build_svg_placeholder
@@ -86,7 +87,8 @@ async def render_panel_list_card(
     asset_requests: list[tuple[str, list[str], str, str]] = []
     prepared_chars: list[dict[str, Any]] = []
 
-    for ch in raw_chars:
+    for raw_ch in raw_chars:
+        ch = heal_character_equipment(raw_ch, meta_store, game=game)
         cid = str(ch.get("id") or "")
         meta = meta_store.get_character(cid) if game == "genshin" else None
         name = str(ch.get("name") or (meta.name if meta else f"角色#{cid[-3:]}"))
@@ -101,9 +103,6 @@ async def render_panel_list_card(
         w_name = str(weapon.get("name") or "")
         if w_icon:
             asset_requests.append((w_icon, _icon_urls(game, w_icon), "武", elem))
-            if not w_name or w_name.startswith(("Pole_", "Sword_", "Bow_", "Claymore_", "Catalyst_")):
-                resolved_name, _, _ = meta_store.resolve_weapon_meta(w_icon)
-                w_name = resolved_name
 
         art_score = 0.0
         art_grade = ""
@@ -132,7 +131,7 @@ async def render_panel_list_card(
                 "icon": icon,
                 "weapon_icon": w_icon,
                 "weapon_name": w_name,
-                "weapon_short": w_name[:5],
+                "weapon_short": w_name,
                 "weapon_refine": int(weapon.get("refinement") or 1),
                 "set_tag": _short_set_tag(ch),
                 "is_updated": cid in updated_set,
@@ -181,8 +180,9 @@ async def render_character_detail_card(
 ) -> str:
     """Render Miao-Plugin grade single-character detail card with real icons & damage table."""
     game = str(panel.get("game", "genshin"))
-    cid = str(char.get("id") or "")
     meta_store = get_metadata_store()
+    char = heal_character_equipment(char, meta_store, game=game)
+    cid = str(char.get("id") or "")
     meta = meta_store.get_character(cid) if game == "genshin" else None
 
     name = str(char.get("name") or (meta.name if meta else "未知角色"))
@@ -223,11 +223,6 @@ async def render_character_detail_card(
         w_name = str(weapon_raw.get("name") or "")
         w_effect = str(weapon_raw.get("effect_summary") or "")
         if w_icon:
-            resolved_name, _, resolved_eff = meta_store.resolve_weapon_meta(w_icon)
-            if not w_name or w_name.startswith(("Pole_", "Sword_", "Bow_", "Claymore_", "Catalyst_")):
-                w_name = resolved_name
-            if not w_effect:
-                w_effect = resolved_eff
             asset_requests.append((w_icon, _icon_urls(game, w_icon), "武", elem))
         weapon_ctx = dict(weapon_raw)
         weapon_ctx["name"] = w_name or "武器"
@@ -449,8 +444,9 @@ async def render_artifact_detail_card(
     char: dict[str, Any],
 ) -> str:
     """Render `#圣遗物` deep substat & optimization card and return base64 PNG."""
-    cid = str(char.get("id") or "")
     meta_store = get_metadata_store()
+    char = heal_character_equipment(char, meta_store, game=str(panel.get("game", "genshin")))
+    cid = str(char.get("id") or "")
     meta = meta_store.get_character(cid)
     name = str(char.get("name") or (meta.name if meta else "未知角色"))
     elem = str(char.get("element") or (meta.element if meta else "Default"))

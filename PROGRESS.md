@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **98 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>` 与原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **100 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -101,10 +101,18 @@
   - **本地 Cross-Encoder Rerank（`llama-rerank-igpu` on `:8084`）**：在 `zzh` 集显（AMD Phoenix3 `/dev/dri/renderD129`）常驻部署 `bge-reranker-v2-m3-Q8_0.gguf`（607 MB，独立于 RX 6950 XT 独显）。在 `src/ggmate/agent/rag.py` 新增 `BaseReranker` / `OpenAICompatibleReranker`（支持 sigmoid 归一化、单条文档 1200 字安全截断、本地回环自动禁用代理环境变量、超时/异常自动降级向量排序），在 `KnowledgeBase.search` 先取 `rerank_top_n=16` 候选精排并按 `rerank_min_score=0.35` 过滤噪声，`rag.search` Langfuse Span 补录 `rerank_ms` / `rerank_top_score` / `rerank_dropped` / `rerank_error`；未命中时返回 `matched: false` 与中文 miss 提示。
   - **可插拔联网搜索（`src/ggmate/agent/web_search.py`）**：新增 `WebSearchClient` 与 `WebSearchPlugin`（`web_search` 工具），支持 `minimax`（Coding Plan `/v1/coding_plan/search`，默认复用 `llm.api_key`）、`bocha`、`tavily` 三家 Provider，内置超时/异常优雅降级与 Langfuse `web_search.query` Span。
   - **Agent 检索止损与最终步强制总结（`src/ggmate/agent/graph.py`）**：系统提示明确 `kb_search` 最多 1–2 次、未命中立即切 `web_search`（社区黑话/热梗/实时资讯支持首轮并行）；第 2 次 `kb_search` 自动注入 `budget_notice`；达到 `max_steps` 时屏蔽工具（`tools=None`）并注入 `FINAL_STEP_SYNTHESIS_PROMPT` 强制基于已有上下文输出最终答复，兜底文案全面中文化；新增 `tests/test_rerank_and_web_search.py`（5 条用例），全量测试增至 93 passed。
-- **聊天气泡去 Markdown 清洗与 OneBot 取消默认引用回复（待提交部署）**：
+- **聊天气泡去 Markdown 清洗与 OneBot 取消默认引用回复（`16ad1cc`，已上线 `zzh`）**：
   - **Prompt 约束 + 后处理纯文本清洗（`src/ggmate/agent/formatting.py`、`src/ggmate/agent/graph.py`）**：更新 `DEFAULT_SYSTEM_PROMPT` 全局要求使用适合 QQ/微信纯文本气泡的排版；新增 `markdown_to_plain_text()` 清洗器（标题转 `【标题】`、剥离 `**`/`*`/`__`/`~~`/代码块围栏、无序列表转 `• `、Markdown 表格自动展平为分条文本，同时保护带空格及紧贴数字的乘法公式如 `2*3 + 4*5`、`攻击*1.2 + 暴击*1.5` 与下划线标识符），在 `AutonomousAgent` 生成 `final_reply` 后统一清洗，确保气泡输出与写入多轮记忆/群聊时间线的均为干净纯文本。
   - **OneBot v11 引用回复模式控制（`src/ggmate/config.py`、`src/ggmate/adapters/onebot_v11.py`、`config.example.yaml`）**：新增 `OneBotAdapterConfig.reply_quote_mode`（`"never" | "group_only" | "always"`，默认 `"never"`），私聊与群聊默认均不再附加占空间的引用回复段；同时保留上游 `OutboundMessage.reply_to_id`，不影响 `qq_official` 的被动回复 `msg_id` 凭证。
   - 新增 `tests/test_formatting.py`（5 条用例）并扩展 `tests/test_adapters_part4.py` 覆盖三种引用模式，全量测试增至 **98 passed**，`ruff` 0 告警。
+- **GitHub Actions CI/CD 依赖与自动部署修复（`2399087` / `9bfc398`，已上线 `zzh`）**：
+  - 将 `jinja2>=3.1.4` 加入 `pyproject.toml` 的 `[project.optional-dependencies].dev`，修复云端 CI 仅安装 `.[dev]` 导致 `tests/test_panel_render.py` 报 `No module named 'jinja2'` 连续失败的问题。
+  - 在 `deploy/update_zzh.sh` 中，触发 `pyproject.toml` 变更后的 `--no-build-isolation -e .` 更新前，增加 `hatchling` 检测与自动补装（`hatchling>=1.25.0`），修复 `zzh` 虚拟环境缺少构建后端导致的 CD 失败；最新提交已实现 CI 与 CD 双绿通过。
+- **面板武器与圣遗物元数据根源修复及缓存自愈（已上线 `zzh`）**：
+  - 新增随包内置全量离线基线 `src/ggmate/plugins/hoyo_query/data/genshin_equip_baseline.json`（~20 KB，覆盖原神 1.0–7.x 282 把武器与 65 套圣遗物）与一键更新脚本 `scripts/update_equip_baseline.py`，彻底消除未命中时泄露英文内部标识（如 `Catalyst_Fossil` / `Sword_*`）的问题。
+  - 升级 `GameMetadataStore`（`src/ggmate/plugins/hoyo_query/metadata.py`）：新增轻量中文装备双源同步（Yatta + Hakush，~50 KB 级，原子落盘 `data/meta/genshin_equip_zh.json`，基于磁盘 `mtime` 24h TTL 与 `asyncio.Lock` 并发防重），Enka 15MB `loc.json` 退为次选兜底不再阻塞首屏；多级武器/圣遗物解析（`item_id` → `icon_stem` → `loc_zh` → 内置表 → 中文武器类型兜底）永不泄露英文前缀。
+  - 在 `plugin.py` 持久化保存武器 `item_id` / `name_hash` 与圣遗物 `set_name_hash`，并落地全链路自愈函数 `heal_character_equipment()`（覆盖 `fetch_panel`、`render_panel_list_card`、`render_character_detail_card`、`render_artifact_detail_card`），自动修复旧 SQLite 缓存中异常武器名（如 `Catalyst_Fossil` → `祭礼残章`）及缺失的圣遗物套装标签/详情，并支持未命中时 10 分钟防抖后台异步刷新。
+  - 移除 `cards.py` 中 `w_name[:5]` 硬截断，优化 `panel_list.html` 中 `.weapon-mini` / `.set-mini` 的 Flex 溢出布局；新增 2 条回归测试（`tests/test_panel_render.py`），全量测试增至 **100 passed**，`ruff` 0 告警。
 
 ---
 

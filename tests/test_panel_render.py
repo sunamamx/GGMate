@@ -770,3 +770,187 @@ async def test_cookieless_bind_uid_and_panel_resolution(tmp_path: Path) -> None:
         assert "用法：#绑定 <UID>" in bad_reply
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_equip_baseline_sync_and_legacy_cache_healing(tmp_path: Path) -> None:
+    from ggmate.plugins.hoyo_query.metadata import (
+        GameMetadataStore,
+        heal_character_equipment,
+    )
+
+    store = GameMetadataStore(meta_dir=tmp_path)
+
+    # 1. Bundled offline baseline covers classic 4-star & latest 6.x sets without network
+    w_name, w_rarity, _ = store.resolve_weapon_meta("UI_EquipIcon_Catalyst_Fossil")
+    assert w_name == "祭礼残章"
+    assert w_rarity == 4
+
+    set_name, _ = store.resolve_artifact_set("UI_RelicIcon_15043_4")
+    assert set_name == "晨星与月的晓歌"
+
+    # 2. Unknown future weapons never leak raw English stems
+    fut_cat, _, _ = store.resolve_weapon_meta("UI_EquipIcon_Catalyst_Future999")
+    assert fut_cat == "法器"
+    fut_sw, _, _ = store.resolve_weapon_meta("UI_EquipIcon_Sword_Future999")
+    assert fut_sw == "单手剑"
+
+    # 3. Lightweight online sync (Yatta + Hakush) persists to disk & honors 24h TTL
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "yatta.moe/api/v2/chs/weapon" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "items": {
+                            "14599": {
+                                "name": "月下银辉",
+                                "rank": 5,
+                                "icon": "UI_EquipIcon_Catalyst_Future999",
+                            }
+                        }
+                    }
+                },
+            )
+        if "yatta.moe/api/v2/chs/reliquary" in url:
+            return httpx.Response(
+                200,
+                json={"data": {"items": {"15099": {"name": "极星之冕"}}}},
+            )
+        if "hakush.in/gi/data/weapon.json" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "11599": {
+                        "CHS": "白雪长剑",
+                        "rank": 5,
+                        "icon": "UI_EquipIcon_Sword_Future999",
+                    }
+                },
+            )
+        if "hakush.in/gi/data/artifact.json" in url:
+            return httpx.Response(200, json={})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_handler)) as mock_http:
+        updated = await store.sync_equip_metadata(http_client=mock_http)
+        assert updated is True
+        # Fresh disk cache skips redundant sync when force=False
+        updated_again = await store.sync_equip_metadata(http_client=mock_http)
+        assert updated_again is False
+
+    # Reload from disk cache in a fresh store instance
+    reloaded = GameMetadataStore(meta_dir=tmp_path)
+    assert reloaded.resolve_weapon_meta("UI_EquipIcon_Catalyst_Future999")[0] == "月下银辉"
+    assert reloaded.resolve_weapon_meta("", item_id=14599)[0] == "月下银辉"
+    assert reloaded.resolve_weapon_meta("UI_EquipIcon_Sword_Future999")[0] == "白雪长剑"
+    assert reloaded.resolve_artifact_set("UI_RelicIcon_15099_1")[0] == "极星之冕"
+
+    # 4. Legacy SQLite cache healing: broken English weapon stem & missing artifact set_bonuses
+    legacy_nahida = {
+        "id": "10000073",
+        "name": "纳西妲",
+        "weapon": {
+            "name": "Catalyst_Fossil",
+            "icon": "UI_EquipIcon_Catalyst_Fossil",
+            "refinement": 5,
+        },
+        "artifacts": [],
+        "set_bonuses": [],
+        "set_bonuses_detail": [],
+    }
+    healed_nahida = heal_character_equipment(legacy_nahida, reloaded)
+    assert healed_nahida["weapon"]["name"] == "祭礼残章"
+    assert legacy_nahida["weapon"]["name"] == "Catalyst_Fossil"  # original dict not mutated
+
+    legacy_columbina = {
+        "id": "10000125",
+        "name": "少女",
+        "weapon": {
+            "name": "法器",  # generic fallback upgrades once synced
+            "icon": "UI_EquipIcon_Catalyst_Future999",
+            "refinement": 1,
+        },
+        "artifacts": [
+            {"slot_index": i, "icon": f"UI_RelicIcon_15043_{i}", "set_name": ""}
+            for i in range(1, 5)
+        ],
+        "set_bonuses": [],
+        "set_bonuses_detail": [],
+    }
+    healed_columbina = heal_character_equipment(legacy_columbina, reloaded)
+    assert healed_columbina["weapon"]["name"] == "月下银辉"
+    assert healed_columbina["set_bonuses"] == ["晨星与月的晓歌(4件)"]
+    assert healed_columbina["set_bonuses_detail"][0]["name"] == "晨星与月的晓歌"
+    assert healed_columbina["set_bonuses_detail"][0]["count"] == 4
+
+
+@pytest.mark.asyncio
+async def test_panel_list_card_heals_and_keeps_full_weapon_name(tmp_path: Path) -> None:
+    from ggmate.plugins.hoyo_query.cards import render_panel_list_card
+    from ggmate.render.engine import CardRenderer
+
+    renderer = CardRenderer(enabled=True, assets_dir=tmp_path / "assets")
+    captured_html: list[str] = []
+
+    async def _fake_render_base64(template: str, ctx: dict[str, Any], **_kw: Any) -> str:
+        captured_html.append(renderer.render_html(template, ctx))
+        return "ZmFrZQ=="
+
+    async def _fake_ensure_many(_reqs: Any) -> dict[str, str]:
+        return {}
+
+    renderer.render_base64 = _fake_render_base64  # type: ignore[method-assign]
+    renderer.assets.ensure_many = _fake_ensure_many  # type: ignore[method-assign]
+
+    panel = {
+        "game": "genshin",
+        "uid": "104724563",
+        "nickname": "旅行者",
+        "level": 60,
+        "world_level": 9,
+        "characters": [
+            {
+                "id": "10000073",
+                "name": "纳西妲",
+                "element": "Dendro",
+                "level": 90,
+                "constellation": 6,
+                "weapon": {
+                    "name": "Catalyst_Fossil",
+                    "icon": "UI_EquipIcon_Catalyst_Fossil",
+                    "refinement": 5,
+                },
+                "artifacts": [],
+            },
+            {
+                "id": "10000087",
+                "name": "那维莱特",
+                "element": "Hydro",
+                "level": 90,
+                "constellation": 1,
+                "weapon": {
+                    "name": "万世流涌大典",
+                    "icon": "UI_EquipIcon_Catalyst_Iudex",
+                    "refinement": 1,
+                },
+                "artifacts": [
+                    {"slot_index": i, "icon": f"UI_RelicIcon_15043_{i}", "set_name": ""}
+                    for i in range(1, 5)
+                ],
+                "set_bonuses": [],
+                "set_bonuses_detail": [],
+            },
+        ],
+    }
+
+    b64 = await render_panel_list_card(renderer, panel)
+    assert b64 == "ZmFrZQ=="
+    assert len(captured_html) == 1
+    html = captured_html[0]
+    assert "精5 祭礼残章" in html
+    assert "精1 万世流涌大典" in html
+    assert "晨星4" in html
+    assert "Catalyst_Fossil" not in html
+

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,36 @@ from typing import Any
 import httpx
 
 logger = logging.getLogger(__name__)
+
+_BUNDLED_EQUIP_BASELINE = (
+    Path(__file__).resolve().parent / "data" / "genshin_equip_baseline.json"
+)
+
+_WEAPON_TYPE_PREFIX_CN: dict[str, str] = {
+    "Sword_": "单手剑",
+    "Claymore_": "双手剑",
+    "Pole_": "长柄武器",
+    "Bow_": "弓",
+    "Catalyst_": "法器",
+}
+_GENERIC_WEAPON_NAMES: frozenset[str] = frozenset(
+    {"", "武器", *_WEAPON_TYPE_PREFIX_CN.values()}
+)
+
+
+def is_unresolved_weapon_name(name: str | None) -> bool:
+    """Return True if a weapon name is empty, an internal Enka stem, or a generic type fallback."""
+    txt = str(name or "").strip()
+    if txt in _GENERIC_WEAPON_NAMES:
+        return True
+    return txt.startswith(tuple(_WEAPON_TYPE_PREFIX_CN.keys()))
+
+
+def _weapon_type_fallback(stem: str) -> str:
+    for prefix, cn_type in _WEAPON_TYPE_PREFIX_CN.items():
+        if stem.startswith(prefix):
+            return cn_type
+    return "武器"
 
 # Enka appendPropId / mainPropId -> (short_cn_label, is_percent, score_key)
 PROP_META: dict[str, tuple[str, bool, str]] = {
@@ -418,8 +450,12 @@ _RAW_GENSHIN_META: dict[str, tuple[str, str, str, str, int, str, tuple[str, ...]
 
 
 class GameMetadataStore:
-    """Provides Genshin/HSR character & localization metadata with optional online Enka sync."""
+    """Provides Genshin/HSR character & localization metadata with optional online sync."""
 
+    YATTA_WEAPON_URL = "https://gi.yatta.moe/api/v2/chs/weapon"
+    YATTA_RELIQUARY_URL = "https://gi.yatta.moe/api/v2/chs/reliquary"
+    HAKUSH_WEAPON_URL = "https://api.hakush.in/gi/data/weapon.json"
+    HAKUSH_ARTIFACT_URL = "https://api.hakush.in/gi/data/artifact.json"
     ENKA_CHAR_URLS = (
         "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/characters.json",
         "https://ghfast.top/https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/characters.json",
@@ -428,12 +464,21 @@ class GameMetadataStore:
         "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/loc.json",
         "https://ghfast.top/https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/loc.json",
     )
+    CACHE_TTL_SECONDS = 86400.0
+    MISS_SYNC_COOLDOWN_SECONDS = 600.0
 
     def __init__(self, meta_dir: str | Path = "./data/meta") -> None:
         self.meta_dir = Path(meta_dir)
         self.characters: dict[str, CharacterMeta] = {}
         self.loc_zh: dict[str, str] = {}
+        self.weapons_by_id: dict[str, tuple[str, int]] = {}
+        self.weapons_by_icon: dict[str, tuple[str, int]] = {}
+        self.artifacts_by_id: dict[str, str] = {}
         self._last_sync: float = 0.0
+        self._last_equip_sync: float = 0.0
+        self._last_miss_sync: float = 0.0
+        self._equip_sync_lock: asyncio.Lock | None = None
+        self._bg_sync_task: asyncio.Task[bool] | None = None
         self._load_builtin()
         self._load_disk_cache()
 
@@ -455,8 +500,40 @@ class GameMetadataStore:
                 const_icons=list(const_icons),
                 skill_icons=list(skill_icons),
             )
+        if _BUNDLED_EQUIP_BASELINE.is_file():
+            try:
+                loaded = json.loads(_BUNDLED_EQUIP_BASELINE.read_text(encoding="utf-8"))
+                self._merge_equip_payload(loaded)
+            except Exception as exc:
+                logger.warning("Failed to load bundled equip baseline %s: %s", _BUNDLED_EQUIP_BASELINE, exc)
+
+    def _merge_equip_payload(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        for wid, entry in (payload.get("weapons_by_id") or {}).items():
+            if isinstance(entry, (list, tuple)) and entry and str(entry[0]).strip():
+                rank = int(entry[1]) if len(entry) > 1 and entry[1] else 4
+                self.weapons_by_id[str(wid)] = (str(entry[0]).strip(), rank)
+        for icon, entry in (payload.get("weapons_by_icon") or {}).items():
+            if isinstance(entry, (list, tuple)) and entry and str(entry[0]).strip():
+                stem = str(icon).replace("UI_EquipIcon_", "").strip()
+                rank = int(entry[1]) if len(entry) > 1 and entry[1] else 4
+                if stem:
+                    self.weapons_by_icon[stem] = (str(entry[0]).strip(), rank)
+        for aid, name in (payload.get("artifacts_by_id") or {}).items():
+            txt = str(name or "").strip()
+            if txt:
+                self.artifacts_by_id[str(aid)] = txt
 
     def _load_disk_cache(self) -> None:
+        equip_file = self.meta_dir / "genshin_equip_zh.json"
+        if equip_file.is_file():
+            try:
+                loaded = json.loads(equip_file.read_text(encoding="utf-8"))
+                self._merge_equip_payload(loaded)
+            except Exception as exc:
+                logger.warning("Failed to load %s: %s", equip_file, exc)
+
         loc_file = self.meta_dir / "enka_loc_zh.json"
         if loc_file.is_file():
             try:
@@ -474,6 +551,19 @@ class GameMetadataStore:
                     self._merge_enka_characters(loaded)
             except Exception as exc:
                 logger.warning("Failed to load %s: %s", chars_file, exc)
+
+    def _is_file_fresh(self, path: Path, ttl: float | None = None) -> bool:
+        if not path.is_file():
+            return False
+        limit = self.CACHE_TTL_SECONDS if ttl is None else ttl
+        try:
+            age = time.time() - path.stat().st_mtime
+            return 0.0 <= age < limit
+        except OSError:
+            return False
+
+    def is_equip_cache_stale(self) -> bool:
+        return not self._is_file_fresh(self.meta_dir / "genshin_equip_zh.json")
 
     def _merge_enka_characters(self, raw_chars: dict[str, Any]) -> None:
         elem_map = {
@@ -535,22 +625,216 @@ class GameMetadataStore:
                     proud_map=raw_proud_map,
                 )
 
+    @staticmethod
+    def _parse_yatta_weapons(payload: Any) -> tuple[dict[str, list[Any]], dict[str, list[Any]]]:
+        by_id: dict[str, list[Any]] = {}
+        by_icon: dict[str, list[Any]] = {}
+        items = (payload.get("data") or {}).get("items") if isinstance(payload, dict) else None
+        if not isinstance(items, dict):
+            return by_id, by_icon
+        for wid, entry in items.items():
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "").strip()
+            if not name:
+                continue
+            rank = int(entry.get("rank") or 4)
+            icon = str(entry.get("icon") or "").replace("UI_EquipIcon_", "").strip()
+            by_id[str(wid)] = [name, rank]
+            if icon:
+                by_icon[icon] = [name, rank]
+        return by_id, by_icon
+
+    @staticmethod
+    def _parse_hakush_weapons(payload: Any) -> tuple[dict[str, list[Any]], dict[str, list[Any]]]:
+        by_id: dict[str, list[Any]] = {}
+        by_icon: dict[str, list[Any]] = {}
+        if not isinstance(payload, dict):
+            return by_id, by_icon
+        for wid, entry in payload.items():
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("CHS") or entry.get("name") or "").strip()
+            if not name:
+                continue
+            rank = int(entry.get("rank") or 4)
+            icon = str(entry.get("icon") or "").replace("UI_EquipIcon_", "").strip()
+            by_id[str(wid)] = [name, rank]
+            if icon:
+                by_icon[icon] = [name, rank]
+        return by_id, by_icon
+
+    @staticmethod
+    def _parse_yatta_artifacts(payload: Any) -> dict[str, str]:
+        by_id: dict[str, str] = {}
+        items = (payload.get("data") or {}).get("items") if isinstance(payload, dict) else None
+        if not isinstance(items, dict):
+            return by_id
+        for aid, entry in items.items():
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "").strip()
+            if name:
+                by_id[str(aid)] = name
+        return by_id
+
+    @staticmethod
+    def _parse_hakush_artifacts(payload: Any) -> dict[str, str]:
+        by_id: dict[str, str] = {}
+        if not isinstance(payload, dict):
+            return by_id
+        for aid, entry in payload.items():
+            if not isinstance(entry, dict):
+                continue
+            set_info = entry.get("set") or {}
+            name = str(set_info.get("CHS") or "").strip() if isinstance(set_info, dict) else ""
+            if not name:
+                name = str(entry.get("CHS") or entry.get("name") or "").strip()
+            if name:
+                by_id[str(aid)] = name
+        return by_id
+
+    @staticmethod
+    def _write_json_atomic(path: Path, data: Any) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(path)
+
+    async def sync_equip_metadata(
+        self,
+        *,
+        force: bool = False,
+        timeout: float = 10.0,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> bool:
+        """Lightweight Chinese-only weapon & artifact sync (Yatta + Hakush, 24h disk TTL)."""
+        equip_file = self.meta_dir / "genshin_equip_zh.json"
+        if not force and self._is_file_fresh(equip_file):
+            return False
+
+        if self._equip_sync_lock is None:
+            self._equip_sync_lock = asyncio.Lock()
+
+        async with self._equip_sync_lock:
+            if not force and self._is_file_fresh(equip_file):
+                return False
+
+            owned = http_client is None
+            client = http_client or httpx.AsyncClient(
+                timeout=timeout,
+                follow_redirects=True,
+                headers={"User-Agent": "GGMate-Meta-Sync/1.0"},
+            )
+            new_w_id: dict[str, list[Any]] = {}
+            new_w_icon: dict[str, list[Any]] = {}
+            new_a_id: dict[str, str] = {}
+            try:
+                # 1. Primary: Project Amber / Yatta (~50KB total, fast & stable)
+                try:
+                    resp = await client.get(self.YATTA_WEAPON_URL)
+                    if resp.status_code == 200:
+                        w_id, w_icon = self._parse_yatta_weapons(resp.json())
+                        new_w_id.update(w_id)
+                        new_w_icon.update(w_icon)
+                except Exception as exc:
+                    logger.debug("Yatta weapon sync failed: %s", exc)
+
+                try:
+                    resp = await client.get(self.YATTA_RELIQUARY_URL)
+                    if resp.status_code == 200:
+                        new_a_id.update(self._parse_yatta_artifacts(resp.json()))
+                except Exception as exc:
+                    logger.debug("Yatta reliquary sync failed: %s", exc)
+
+                # 2. Secondary: Hakush.in (supplements newest patch items)
+                try:
+                    resp = await client.get(self.HAKUSH_WEAPON_URL)
+                    if resp.status_code == 200:
+                        w_id, w_icon = self._parse_hakush_weapons(resp.json())
+                        for k, v in w_id.items():
+                            new_w_id.setdefault(k, v)
+                        for k, v in w_icon.items():
+                            new_w_icon.setdefault(k, v)
+                except Exception as exc:
+                    logger.debug("Hakush weapon sync failed: %s", exc)
+
+                try:
+                    resp = await client.get(self.HAKUSH_ARTIFACT_URL)
+                    if resp.status_code == 200:
+                        for k, v in self._parse_hakush_artifacts(resp.json()).items():
+                            new_a_id.setdefault(k, v)
+                except Exception as exc:
+                    logger.debug("Hakush artifact sync failed: %s", exc)
+            finally:
+                if owned:
+                    await client.aclose()
+
+            self._last_equip_sync = time.monotonic()
+            if not new_w_id and not new_w_icon and not new_a_id:
+                return False
+
+            payload = {
+                "weapons_by_id": new_w_id,
+                "weapons_by_icon": new_w_icon,
+                "artifacts_by_id": new_a_id,
+            }
+            self._merge_equip_payload(payload)
+            try:
+                self._write_json_atomic(equip_file, payload)
+            except Exception as exc:
+                logger.warning("Failed to persist %s: %s", equip_file, exc)
+            return True
+
+    def trigger_background_equip_sync(self, *, reason: str = "stale") -> bool:
+        """Schedule a non-blocking debounced equip metadata refresh if inside a running loop."""
+        now = time.monotonic()
+        if reason == "miss":
+            if (now - self._last_miss_sync) < self.MISS_SYNC_COOLDOWN_SECONDS:
+                return False
+            self._last_miss_sync = now
+        elif not self.is_equip_cache_stale():
+            return False
+
+        if self._bg_sync_task is not None and not self._bg_sync_task.done():
+            return False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+
+        async def _runner() -> bool:
+            try:
+                return await self.sync_equip_metadata(force=(reason == "miss"), timeout=10.0)
+            except Exception as exc:
+                logger.debug("Background equip metadata sync failed: %s", exc)
+                return False
+
+        self._bg_sync_task = loop.create_task(_runner())
+        return True
+
     async def sync_enka_metadata(
         self,
         *,
         force: bool = False,
-        timeout: float = 8.0,
+        timeout: float = 20.0,
         http_client: httpx.AsyncClient | None = None,
     ) -> bool:
-        """Best-effort sync of Enka characters.json & zh-cn loc.json to disk (24h TTL)."""
+        """Best-effort sync of lightweight equip metadata + Enka characters/loc (24h disk TTL)."""
+        equip_updated = await self.sync_equip_metadata(
+            force=force,
+            timeout=min(timeout, 10.0),
+            http_client=http_client,
+        )
+        loc_file = self.meta_dir / "enka_loc_zh.json"
         now = time.monotonic()
-        if not force and (now - self._last_sync) < 86400 and self.loc_zh:
-            return False
+        if not force and self._is_file_fresh(loc_file) and self.loc_zh:
+            return equip_updated
 
         self.meta_dir.mkdir(parents=True, exist_ok=True)
         owned = http_client is None
         client = http_client or httpx.AsyncClient(timeout=timeout, follow_redirects=True)
-        updated = False
+        updated = equip_updated
         try:
             for url in self.ENKA_LOC_URLS:
                 try:
@@ -560,13 +844,11 @@ class GameMetadataStore:
                         zh = data.get("zh-cn") or data.get("chs") or {}
                         if isinstance(zh, dict) and zh:
                             self.loc_zh = {str(k): str(v) for k, v in zh.items()}
-                            (self.meta_dir / "enka_loc_zh.json").write_text(
-                                json.dumps(self.loc_zh, ensure_ascii=False),
-                                encoding="utf-8",
-                            )
+                            self._write_json_atomic(loc_file, self.loc_zh)
                             updated = True
                             break
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Enka loc sync from %s failed: %s", url, exc)
                     continue
 
             for url in self.ENKA_CHAR_URLS:
@@ -575,14 +857,12 @@ class GameMetadataStore:
                     if resp.status_code == 200:
                         data = resp.json()
                         if isinstance(data, dict) and data:
-                            (self.meta_dir / "enka_characters.json").write_text(
-                                json.dumps(data, ensure_ascii=False),
-                                encoding="utf-8",
-                            )
+                            self._write_json_atomic(self.meta_dir / "enka_characters.json", data)
                             self._merge_enka_characters(data)
                             updated = True
                             break
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Enka characters sync from %s failed: %s", url, exc)
                     continue
         finally:
             if owned:
@@ -599,24 +879,61 @@ class GameMetadataStore:
             return fallback
         return self.loc_zh.get(str(text_hash), fallback)
 
-    def resolve_weapon_meta(self, icon: str, text_hash: str | int | None = None) -> tuple[str, int, str]:
-        """Return (cn_name, rarity, short_effect) for a weapon icon/hash."""
-        stem = str(icon or "").replace("UI_EquipIcon_", "")
+    def resolve_weapon_meta(
+        self,
+        icon: str,
+        text_hash: str | int | None = None,
+        item_id: str | int | None = None,
+    ) -> tuple[str, int, str]:
+        """Return (cn_name, rarity, short_effect) for a weapon via multi-level lookup."""
+        stem = str(icon or "").replace("UI_EquipIcon_", "").strip()
+        hardcoded = WEAPON_META_BY_ICON.get(stem)
+        short_eff = hardcoded[2] if hardcoded is not None else ""
+
+        # 1. item_id -> synced / bundled equip table
+        if item_id is not None and str(item_id) in self.weapons_by_id:
+            cn_name, rarity = self.weapons_by_id[str(item_id)]
+            return (cn_name, rarity, short_eff)
+
+        # 2. icon stem -> synced / bundled equip table (also heals legacy caches without item_id)
+        if stem and stem in self.weapons_by_icon:
+            cn_name, rarity = self.weapons_by_icon[stem]
+            return (cn_name, rarity, short_eff)
+
+        # 3. Enka loc.json hash
         loc_name = self.get_loc_text(text_hash, "")
-        meta = WEAPON_META_BY_ICON.get(stem)
-        if meta is not None:
-            return (loc_name or meta[0], meta[1], meta[2])
-        return (loc_name or stem or "武器", 4, "")
+        if loc_name:
+            rarity = hardcoded[1] if hardcoded is not None else 4
+            return (loc_name, rarity, short_eff)
+
+        # 4. Legacy hardcoded table (keeps custom effects & popular entries)
+        if hardcoded is not None:
+            return hardcoded
+
+        # 5. Unknown future weapon: return Chinese type fallback (never leak raw English stem)
+        return (_weapon_type_fallback(stem), 4, "")
 
     def resolve_artifact_set(self, icon: str, set_hash: str | int | None = None) -> tuple[str, str]:
         """Return (set_cn_name, set_effect_summary) for a relic icon/hash."""
-        loc_set = self.get_loc_text(set_hash, "")
         parts = str(icon or "").split("_")
         set_id = parts[2] if len(parts) >= 3 else ""
-        meta = ARTIFACT_SET_BY_ID.get(set_id)
-        if meta is not None:
-            return (loc_set or meta[0], meta[1])
-        return (loc_set, "")
+        hardcoded = ARTIFACT_SET_BY_ID.get(set_id)
+        set_eff = hardcoded[1] if hardcoded is not None else ""
+
+        # 1. set_id -> synced / bundled equip table
+        if set_id and set_id in self.artifacts_by_id:
+            return (self.artifacts_by_id[set_id], set_eff)
+
+        # 2. Enka loc.json hash
+        loc_set = self.get_loc_text(set_hash, "")
+        if loc_set:
+            return (loc_set, set_eff)
+
+        # 3. Legacy hardcoded table
+        if hardcoded is not None:
+            return hardcoded
+
+        return ("", "")
 
     def resolve_character_name(self, query: str) -> CharacterMeta | None:
         """Resolve a user-typed character name or alias to CharacterMeta."""
@@ -663,6 +980,101 @@ class GameMetadataStore:
             if meta.birthday in target_set:
                 result[meta.birthday].append(meta)
         return result
+
+
+def heal_character_equipment(
+    char: dict[str, Any],
+    meta_store: GameMetadataStore,
+    *,
+    game: str = "genshin",
+) -> dict[str, Any]:
+    """Return a character dict with legacy/unresolved weapon & artifact set names healed."""
+    if game != "genshin" or not isinstance(char, dict):
+        return char
+
+    healed = dict(char)
+
+    # 1. Heal weapon name / effect
+    weapon = char.get("weapon")
+    if isinstance(weapon, dict) and (
+        weapon.get("icon") or weapon.get("item_id") or weapon.get("name_hash")
+    ):
+        w_icon = str(weapon.get("icon") or "")
+        w_name = str(weapon.get("name") or "")
+        w_eff = str(weapon.get("effect_summary") or "")
+        w_hash = weapon.get("name_hash")
+        w_item_id = weapon.get("item_id")
+        if is_unresolved_weapon_name(w_name) or not w_eff:
+            resolved_name, resolved_rarity, resolved_eff = meta_store.resolve_weapon_meta(
+                w_icon, w_hash, w_item_id
+            )
+            w_copy = dict(weapon)
+            if is_unresolved_weapon_name(w_name) and resolved_name:
+                w_copy["name"] = resolved_name
+            if not w_copy.get("rarity") and resolved_rarity:
+                w_copy["rarity"] = resolved_rarity
+            if not w_eff and resolved_eff:
+                w_copy["effect_summary"] = resolved_eff
+            healed["weapon"] = w_copy
+
+    # 2. Heal artifact set names & rebuild missing set_bonuses / set_bonuses_detail
+    raw_arts = char.get("artifacts")
+    if isinstance(raw_arts, list) and raw_arts:
+        set_counter: Counter[str] = Counter()
+        set_icons: dict[str, str] = {}
+        set_effects: dict[str, str] = {}
+        arts_changed = False
+        new_arts: list[dict[str, Any]] = []
+
+        for art in raw_arts:
+            if not isinstance(art, dict):
+                new_arts.append(art)
+                continue
+            a_icon = str(art.get("icon") or "")
+            a_set = str(art.get("set_name") or "").strip()
+            a_hash = art.get("set_name_hash")
+            set_eff = ""
+            if not a_set and (a_icon or a_hash is not None):
+                resolved_set, resolved_eff = meta_store.resolve_artifact_set(a_icon, a_hash)
+                if resolved_set:
+                    a_set = resolved_set
+                    set_eff = resolved_eff
+                    art = dict(art)
+                    art["set_name"] = a_set
+                    arts_changed = True
+            elif a_set and a_icon:
+                _, set_eff = meta_store.resolve_artifact_set(a_icon, a_hash)
+
+            if a_set:
+                set_counter[a_set] += 1
+                if a_set not in set_icons and a_icon:
+                    set_icons[a_set] = a_icon
+                if set_eff:
+                    set_effects[a_set] = set_eff
+            new_arts.append(art)
+
+        if arts_changed:
+            healed["artifacts"] = new_arts
+
+        has_bonuses = bool(char.get("set_bonuses")) and bool(char.get("set_bonuses_detail"))
+        if (arts_changed or not has_bonuses) and any(cnt >= 2 for cnt in set_counter.values()):
+            healed["set_bonuses"] = [
+                f"{sname}({cnt}件)"
+                for sname, cnt in set_counter.most_common()
+                if cnt >= 2
+            ]
+            healed["set_bonuses_detail"] = [
+                {
+                    "name": sname,
+                    "count": cnt,
+                    "icon": set_icons.get(sname, ""),
+                    "effect": set_effects.get(sname, ""),
+                }
+                for sname, cnt in set_counter.most_common()
+                if cnt >= 2
+            ]
+
+    return healed
 
 
 _DEFAULT_META_STORE: GameMetadataStore | None = None

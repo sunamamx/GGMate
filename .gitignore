@@ -14,7 +14,7 @@ build/
 # Local config & secrets
 .env
 config.yaml
-data/
+/data/
 *.db
 *.db-shm
 *.db-wal

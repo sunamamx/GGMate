@@ -9,6 +9,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from ggmate.agent.formatting import markdown_to_plain_text
 from ggmate.agent.llm import BaseLLMClient, ToolCallRequest
 from ggmate.agent.memory import MemoryManager, estimate_tokens
 from ggmate.core.events import ChatType, MediaSegment, MessageEvent, OutboundMessage, ToolContext
@@ -39,9 +40,12 @@ DEFAULT_SYSTEM_PROMPT = (
     "queries — immediately use web_search (if available) or answer concisely/admit "
     "uncertainty. For obvious community memes, player nicknames/slang, or latest live news, "
     "you may call web_search directly (or in parallel with kb_search on the first turn). "
-    "When query_player_panel returns with an attached panel card image, do NOT output raw "
-    "Markdown tables (chat apps like WeChat/QQ do not render them); instead give 2-4 "
-    "concise, insightful sentences highlighting strengths or upgrade priorities. Never "
+    "When query_player_panel returns with an attached panel card image, give 2-4 "
+    "concise, insightful sentences highlighting strengths or upgrade priorities. "
+    "Format all replies for plain-text chat bubbles (QQ/WeChat do NOT render Markdown): "
+    "never use Markdown syntax such as **bold**, *italic*, # headings, | tables |, or "
+    "``` code fences; use 【标题】 for section titles, 「」 for emphasis if needed, "
+    "numbered lists or '• ' bullets, and short paragraphs instead of tables. Never "
     "invent damage numbers, character names, or user cookies. Reply in the same language "
     "the user uses."
 )
@@ -308,6 +312,8 @@ class AutonomousAgent:
                         state["ctx"].user_id,
                     )
                     fallback_text = (response.content or "").strip() or MAX_STEPS_FALLBACK_REPLY
+                    if not _is_skip_reply(fallback_text):
+                        fallback_text = markdown_to_plain_text(fallback_text)
                     return {
                         "pending_tool_calls": [],
                         "final_reply": fallback_text,
@@ -333,7 +339,8 @@ class AutonomousAgent:
                     "pending_tool_calls": response.tool_calls,
                 }
 
-            reply_text = (response.content or "").strip()
+            raw_reply = (response.content or "").strip()
+            reply_text = raw_reply if _is_skip_reply(raw_reply) else markdown_to_plain_text(raw_reply)
             gen_obs.update(
                 model=resolved_model,
                 usage_details=usage_details,

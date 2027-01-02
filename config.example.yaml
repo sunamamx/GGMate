@@ -47,6 +47,7 @@ adapters:
     ws_path: "/ws/onebot"
     webhook_path: "/webhook/onebot"
     api_base_url: "http://127.0.0.1:5700"
+    reply_quote_mode: "never" # "never", "group_only", or "always"
   qq_official:
     enabled: false
     mode: "webhook" # "webhook" or "ws"

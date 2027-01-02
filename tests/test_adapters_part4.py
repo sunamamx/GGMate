@@ -122,9 +122,9 @@ async def test_onebot_outbound_http_group_and_private() -> None:
     assert captured[0]["url"] == "http://onebot.local:5700/send_group_msg"
     assert captured[0]["auth"] == "Bearer ob-secret"
     assert captured[0]["body"]["group_id"] == 888999
-    assert captured[0]["body"]["message"][0] == {"type": "reply", "data": {"id": "556677"}}
-    assert captured[0]["body"]["message"][1] == {"type": "text", "data": {"text": "雷神面板如下"}}
-    assert captured[0]["body"]["message"][2] == {
+    # Default reply_quote_mode="never": no leading reply quote segment
+    assert captured[0]["body"]["message"][0] == {"type": "text", "data": {"text": "雷神面板如下"}}
+    assert captured[0]["body"]["message"][1] == {
         "type": "image",
         "data": {"file": "https://example.com/card.png"},
     }
@@ -134,12 +134,42 @@ async def test_onebot_outbound_http_group_and_private() -> None:
         chat_type=ChatType.PRIVATE,
         channel_id="300003",
         user_id="300003",
+        reply_to_id="998877",
         segments=[MediaSegment.from_text("系统正常")],
     )
     res_p = await adapter.send(priv_msg)
     assert res_p["ok"] is True
     assert captured[1]["url"] == "http://onebot.local:5700/send_private_msg"
     assert captured[1]["body"]["user_id"] == 300003
+    assert captured[1]["body"]["message"] == [{"type": "text", "data": {"text": "系统正常"}}]
+
+    # group_only mode: quote only in group chat, never in private chat
+    adapter_group_only = OneBotV11Adapter(
+        OneBotAdapterConfig(
+            enabled=True,
+            api_base_url="http://onebot.local:5700",
+            reply_quote_mode="group_only",
+        ),
+        http_client=client,
+    )
+    _, params_go_group = adapter_group_only.build_outbound_payload(group_msg)
+    assert params_go_group["message"][0] == {"type": "reply", "data": {"id": "556677"}}
+    _, params_go_priv = adapter_group_only.build_outbound_payload(priv_msg)
+    assert params_go_priv["message"] == [{"type": "text", "data": {"text": "系统正常"}}]
+
+    # always mode: quote in both group and private chats
+    adapter_always = OneBotV11Adapter(
+        OneBotAdapterConfig(
+            enabled=True,
+            api_base_url="http://onebot.local:5700",
+            reply_quote_mode="always",
+        ),
+        http_client=client,
+    )
+    _, params_all_group = adapter_always.build_outbound_payload(group_msg)
+    assert params_all_group["message"][0] == {"type": "reply", "data": {"id": "556677"}}
+    _, params_all_priv = adapter_always.build_outbound_payload(priv_msg)
+    assert params_all_priv["message"][0] == {"type": "reply", "data": {"id": "998877"}}
 
     await client.aclose()
 

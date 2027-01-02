@@ -283,10 +283,20 @@ class OneBotV11Adapter(BaseAdapter):
         ).strip()
         return len(text) > threshold
 
+    def _should_attach_reply_quote(self, msg: OutboundMessage) -> bool:
+        if not msg.reply_to_id:
+            return False
+        mode = self.config.reply_quote_mode
+        if mode == "always":
+            return True
+        if mode == "group_only":
+            return msg.chat_type == ChatType.GROUP
+        return False
+
     def _build_normal_outbound_payload(self, msg: OutboundMessage) -> tuple[str, dict[str, Any]]:
         ob_segments: list[dict[str, Any]] = []
         has_reply = any(seg.type == "reply" for seg in msg.segments)
-        if msg.reply_to_id and not has_reply:
+        if not has_reply and self._should_attach_reply_quote(msg):
             ob_segments.append({"type": "reply", "data": {"id": msg.reply_to_id}})
 
         for seg in msg.segments:

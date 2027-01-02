@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -71,6 +71,7 @@ class OneBotAdapterConfig(BaseModel):
     forward_threshold_chars: int = Field(default=320, ge=0)
     forward_sender_name: str = "GGMate"
     forward_sender_uin: str = "10000"
+    reply_quote_mode: Literal["never", "group_only", "always"] = "never"
 
 
 class QQOfficialAdapterConfig(BaseModel):

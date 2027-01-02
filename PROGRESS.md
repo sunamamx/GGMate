@@ -142,6 +142,7 @@
   - `SessionResetPlugin`（`src/ggmate/plugins/system/plugin.py`，名称 `session_reset`，在 `src/ggmate/main.py` 与 `MemoryManager`/`GroupChatManager` 一起装配）注册快路径指令 `/new`（别名 `/reset`），普通用户可用：私聊清空当前会话的短期历史与压缩摘要，群聊额外清空本群 `ambient` 旁听时间线（内存 + Redis `ggmate:ambient:*`）；长期画像/账号绑定保留不清，指令消息本身走快路径不会写入上下文。
   - `MemoryManager` 新增 `clear_context()`（`src/ggmate/agent/memory.py`）并在清除时递增会话 epoch，后台长回复摘要与 150k 滚动压缩写回前校验 epoch，避免 `/new` 之后旧后台任务把旧摘要/旧历史写回复活；`GroupChatManager` 新增 `clear_ambient()`（`src/ggmate/core/group_chat.py`）。
   - 验证：新增 3 条回归用例（私聊清空保留长期画像、后台压缩竞态不复活旧摘要、群聊清空 ambient 内存与 Redis）及 `create_app` 全量装配 `/new` 断言，全量 `pytest` **109 passed**、`ruff` 0 告警；同步更新 README 中英文指令表。
+  - **部署验证**：提交 `dfc2696` 已推送，GitHub Actions CI 与 CD（部署到 `zzh`）双绿通过；`zzh` 已切到 `dfc2696`、`ggmate.service` active、`/health` 插件列表含 `session_reset`，并通过生产 `POST /api/v1/mock/message` 实测 `/new` 返回 200 与「已开启新对话，之前的聊天上下文已清空。」（使用临时测试用户，不影响真实会话）。
 
 ---
 

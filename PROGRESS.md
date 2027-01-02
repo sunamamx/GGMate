@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **125 passed, 0 failed**（含个人微信 WeChatPadPro iPad 协议适配器 WS/Webhook/私聊/群聊/`@` 与引用回复解析/去重/过期过滤/图片降级与群成员缓存、独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、OneBot 群聊 `@` 提及保留与群友昵称缓存/API 还原、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆/反推销与工具二分契约/CQ 码防泄漏与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **131 passed, 0 failed**（含企业微信自建应用 `WeComAdapter` 加解密/验签/异步防超时回调/UTF-8 字节分段/Token 过期刷新重试/图文收发与固定出口代理、个人微信 WeChatPadPro iPad 协议适配器 WS/Webhook/私聊/群聊/`@` 与引用回复解析/去重/过期过滤/图片降级与群成员缓存、独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、OneBot 群聊 `@` 提及保留与群友昵称缓存/API 还原、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆/反推销与工具二分契约/CQ 码防泄漏与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -163,6 +163,10 @@
   - **适配器实现**：新增 `Platform.WECHAT_PADPRO`（`src/ggmate/core/events.py`）、`WeChatPadProAdapterConfig` 与环境变量覆盖（`src/ggmate/config.py`、`config.example.yaml`、`.env.example`）、`WeChatPadProAdapter`（`src/ggmate/adapters/wechat_padpro.py`）、`src/ggmate/main.py` 接线与 `scripts/wechat_padpro_login.py` 运维扫码助手。完整支持私聊 + 群聊、`@` 提及与 `msg_type=49` 引用回复解析、LRU 去重 + 过期积压消息过滤、群成员昵称 TTL 缓存、入站大图下载、出站 Base64/URL 图片发送（`SendImageNewMessage` 自动降级 `SendImageMessage`）、超长文本分段、随机间隔节流与 WS 指数退避重连。
   - **质量审查与修复**：修复 `zzh` 本机代理环境可能拦截 `127.0.0.1` 的问题（`httpx.AsyncClient(..., trust_env=False)`）、群成员缓存改为 30 分钟 TTL 且仅成功时写入避免新群友/瞬断永久漏查、补齐 `SendTextMessage` 业务非 200 状态告警日志。
   - **验证**：新增 `tests/test_wechat_padpro.py`（8 条用例覆盖全部核心路径），全量 `pytest` **125 passed**、`ruff` 0 告警。
+- **企业微信自建应用适配器（WeCom）接入（2027-01-02）**：
+  - **背景**：免费开源 `wechatpadpro/wechatpadpro:latest`（内置 2025-08 旧协议 `vios18.61-861`）实测扫码被微信官方拦截「应用版本过低」，已彻底清理 `zzh` 上对应容器与数据卷，保留代码备用，并转向官方合规、零封号风险的企业微信自建应用路线（开启微信插件即可在个人微信内直接对话）。
+  - **适配器实现**：新增 `Platform.WECOM`（`src/ggmate/core/events.py`）、`WeComAdapterConfig` 与 `.env` 环境变量覆盖（`src/ggmate/config.py`、`config.example.yaml`、`.env.example`）、`WeComCrypto` + `WeComAdapter`（`src/ggmate/adapters/wecom.py`）及 `src/ggmate/main.py` 接线。基于 `cryptography` 零新增依赖实现 SHA1 验签与 AES-256-CBC（32 字节 PKCS#7）加解密、GET URL 验证、POST 解密后立即返回 `200 success` 并后台异步派发防 5 秒超时、LRU `MsgId` 去重与过期过滤、入站图片 `/cgi-bin/media/get` 下载、出站 UTF-8 字节安全切片（≤ 1900 字节）、图片 `/cgi-bin/media/upload` 上传发送、`access_token` 缓存与 `40001/40014/42001` 自动刷新重试，以及固定出口 HTTPS 代理（`X-Proxy-Token` + 自定义自签 CA 证书 + `trust_env=False`）。
+  - **验证**：新增 `tests/test_wecom.py`（6 条用例覆盖加解密/验签/CorpID 校验、UTF-8 字节切片、GET 验证与 POST 异步派发去重、事件/过期过滤、Token 过期重试与代理头、入站图片拉取），全量 `pytest` **131 passed**、`ruff` 0 告警。
 
 ---
 
@@ -174,7 +178,8 @@
 | :--- | :--- | :--- |
 | **路线 B：QQ 官方机器人（`q.qq.com` / 纳西妲）** | **已上线实测通过** | 已以 `mode: ws` 直连腾讯 WebSocket 网关（无需公网 Webhook / IP 白名单），实测 `/ping` 与 MiniMax-M3.1-Flash 真实对话均秒回 `200 OK`，并已将管理员 QQ OpenID 加入 `guard.owner_ids` |
 | **路线 A：QQ 非官方（OneBot v11 + LLBot 8.3.2）** | **已上线实测通过** | LuckyLillia 审核通过并写入 `AUTH_TOKEN`，`ggmate-llbot` 扫码登录成功，反向 WebSocket（`ws://192.168.31.174:8020/ws/onebot`）实测 `/ping` → 引用回复 `pong` 通过，与官方机器人双通道并行在线 |
-| **路线 C：个人微信（WeChatPadPro iPad 协议）** | **服务已部署，待小号扫码** | `ggmate-wechatpadpro` 三容器隔离栈已在 `zzh` 启动健康（`127.0.0.1:1239`），`WeChatPadProAdapter` 已上线；待用微信小号通过 `scripts/wechat_padpro_login.py` 扫码登录并填入 `WECHAT_PADPRO_AUTH_KEY` 即可收发私聊与群聊 |
+| **路线 C：个人微信（WeChatPadPro iPad 协议）** | **已搁置（旧免费镜像协议淘汰）** | 免费镜像 `vios18.61-861` 扫码被微信官方拦截「版本过低」，已清理 `zzh` 容器，代码保留备用 |
+| **路线 D：企业微信自建应用（WeCom）** | **代码已完成，待配回调与凭证** | `WeComAdapter` 已完成并支持复用阿里云 `:18443` 固定出口代理与 `dkh.net.cn` 公网回调；在企微后台新建自建应用并填入凭证即可在个人微信内通过微信插件对话 |
 
 ### 4.2 后续待办
 

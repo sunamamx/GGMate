@@ -16,6 +16,7 @@ from ggmate.adapters.onebot_v11 import OneBotV11Adapter
 from ggmate.adapters.qq_official import QQOfficialAdapter
 from ggmate.adapters.wechat_keaimao import WeChatKeAiMaoAdapter
 from ggmate.adapters.wechat_padpro import WeChatPadProAdapter
+from ggmate.adapters.wecom import WeComAdapter
 from ggmate.agent.graph import AutonomousAgent
 from ggmate.agent.llm import OpenAICompatibleLLMClient
 from ggmate.agent.memory import LongTermMemory, MemoryManager, ShortTermMemory, UserProfile  # noqa: F401
@@ -217,6 +218,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         wechat_padpro_adapter = WeChatPadProAdapter(cfg.adapters.wechat_padpro)
         bus.register_adapter(wechat_padpro_adapter)
 
+    wecom_adapter: WeComAdapter | None = None
+    if cfg.adapters.wecom.enabled:
+        wecom_adapter = WeComAdapter(cfg.adapters.wecom)
+        bus.register_adapter(wecom_adapter)
+
     # Unattended scheduler & /remind / set_reminder plugin
     async def _summarize_news(title: str, body: str) -> str:
         assert llm_client is not None
@@ -312,6 +318,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.qq_adapter = qq_adapter
     app.state.wechat_adapter = wechat_adapter
     app.state.wechat_padpro_adapter = wechat_padpro_adapter
+    app.state.wecom_adapter = wecom_adapter
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -335,6 +342,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(wechat_adapter.build_router(bus))
     if wechat_padpro_adapter is not None:
         app.include_router(wechat_padpro_adapter.build_router(bus))
+    if wecom_adapter is not None:
+        app.include_router(wecom_adapter.build_router(bus))
     if cfg.push_api.enabled:
         app.include_router(build_push_router(bus, cfg.push_api.token))
 

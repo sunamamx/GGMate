@@ -71,6 +71,14 @@ adapters:
     max_send_interval_seconds: 3.0
     max_text_chunk_chars: 1800
     download_inbound_images: true
+  wecom:
+    enabled: false
+    webhook_path: "/webhook/wecom"
+    api_base_url: "https://qyapi.weixin.qq.com" # or fixed egress proxy e.g. https://120.55.170.53:18443
+    # proxy_ca_cert: "/path/to/wecom-proxy.crt" # optional custom CA for self-signed egress proxy
+    max_message_age_seconds: 120
+    max_text_chunk_bytes: 1900
+    download_inbound_images: true
 
 llm:
   base_url: "https://api.openai.com/v1"

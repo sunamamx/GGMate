@@ -111,12 +111,29 @@ class WeChatPadProAdapterConfig(BaseModel):
     download_inbound_images: bool = True
 
 
+class WeComAdapterConfig(BaseModel):
+    enabled: bool = False
+    webhook_path: str = "/webhook/wecom"
+    corp_id: str = ""
+    agent_id: int = 0
+    secret: str = ""
+    token: str = ""
+    encoding_aes_key: str = ""
+    api_base_url: str = "https://qyapi.weixin.qq.com"
+    proxy_token: str = ""
+    proxy_ca_cert: str = ""
+    max_message_age_seconds: int = Field(default=120, ge=0)
+    max_text_chunk_bytes: int = Field(default=1900, ge=256, le=2048)
+    download_inbound_images: bool = True
+
+
 class AdaptersConfig(BaseModel):
     mock_cli: MockCLIAdapterConfig = Field(default_factory=MockCLIAdapterConfig)
     onebot_v11: OneBotAdapterConfig = Field(default_factory=OneBotAdapterConfig)
     qq_official: QQOfficialAdapterConfig = Field(default_factory=QQOfficialAdapterConfig)
     wechat_keaimao: WeChatAdapterConfig = Field(default_factory=WeChatAdapterConfig)
     wechat_padpro: WeChatPadProAdapterConfig = Field(default_factory=WeChatPadProAdapterConfig)
+    wecom: WeComAdapterConfig = Field(default_factory=WeComAdapterConfig)
 
 
 class LLMConfig(BaseModel):
@@ -339,6 +356,22 @@ def load_settings(
         settings.adapters.wechat_padpro.self_wxid = wpp_wxid
     if wpp_nick := os.environ.get("WECHAT_PADPRO_SELF_NICKNAME"):
         settings.adapters.wechat_padpro.self_nickname = wpp_nick
+    if wecom_corp := os.environ.get("WECOM_CORP_ID"):
+        settings.adapters.wecom.corp_id = wecom_corp
+    if wecom_agent := os.environ.get("WECOM_AGENT_ID"):
+        settings.adapters.wecom.agent_id = int(wecom_agent)
+    if wecom_secret := os.environ.get("WECOM_SECRET"):
+        settings.adapters.wecom.secret = wecom_secret
+    if wecom_token := os.environ.get("WECOM_TOKEN"):
+        settings.adapters.wecom.token = wecom_token
+    if wecom_aes := os.environ.get("WECOM_ENCODING_AES_KEY"):
+        settings.adapters.wecom.encoding_aes_key = wecom_aes
+    if wecom_api := os.environ.get("WECOM_API_BASE_URL"):
+        settings.adapters.wecom.api_base_url = wecom_api
+    if wecom_proxy_tok := os.environ.get("WECOM_PROXY_TOKEN"):
+        settings.adapters.wecom.proxy_token = wecom_proxy_tok
+    if wecom_proxy_ca := os.environ.get("WECOM_PROXY_CA_CERT"):
+        settings.adapters.wecom.proxy_ca_cert = wecom_proxy_ca
     if milvus_uri := os.environ.get("MILVUS_URI"):
         settings.rag.milvus_uri = milvus_uri
     if milvus_token := os.environ.get("MILVUS_TOKEN"):

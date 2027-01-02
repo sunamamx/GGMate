@@ -100,7 +100,7 @@ Point the KeAiMao event callback to `http://<ggmate-host>:8000/webhook/wechat`.
 
 ---
 
-## 4. Personal WeChat via WeChatPadPro (Linux Docker iPad Protocol)
+## 5. Personal WeChat via WeChatPadPro (Linux Docker iPad Protocol)
 
 GGMate includes a self-hosted `wechat_padpro` adapter supporting both **private chats** and **WeChat group chats** over WebSocket (`/ws/GetSyncMsg`) and HTTP API (`/message/SendTextMessage`, `/message/SendImageNewMessage`).
 
@@ -136,7 +136,40 @@ WECHAT_PADPRO_AUTH_KEY=your-generated-auth-key
 
 ---
 
-## 5. Active Push REST API (`POST /api/v1/send`)
+## 6. WeCom (Enterprise WeChat / 企业微信自建应用)
+
+Official, zero-ban-risk WeChat integration via a WeCom self-built app. With WeCom's built-in **微信插件 (WeChat Plugin)** enabled, users can chat with GGMate directly inside personal WeChat (text + images).
+
+### Configuration (`config.yaml` & `.env`)
+
+```yaml
+adapters:
+  wecom:
+    enabled: true
+    webhook_path: "/webhook/wecom"
+    api_base_url: "https://qyapi.weixin.qq.com" # or fixed egress proxy e.g. https://120.55.170.53:18443
+    # proxy_ca_cert: "/opt/dialogue-gateway/certs/wecom-proxy-aliyun.crt"
+    max_message_age_seconds: 120
+    max_text_chunk_bytes: 1900
+    download_inbound_images: true
+```
+
+```env
+WECOM_CORP_ID=wwxxxxxxxxxxxxxxxx
+WECOM_AGENT_ID=1000002
+WECOM_SECRET=your-app-secret
+WECOM_TOKEN=your-callback-token
+WECOM_ENCODING_AES_KEY=your-43-char-aes-key
+WECOM_API_BASE_URL=https://120.55.170.53:18443
+WECOM_PROXY_TOKEN=your-egress-proxy-token
+WECOM_PROXY_CA_CERT=/opt/dialogue-gateway/certs/wecom-proxy-aliyun.crt
+```
+
+Point the WeCom app callback URL (接收消息 API) to your public HTTPS endpoint (e.g. `https://dkh.net.cn/ggmate/webhook/wecom` proxied to `http://127.0.0.1:8020/webhook/wecom`).
+
+---
+
+## 7. Active Push REST API (`POST /api/v1/send`)
 
 Send proactive notifications from external scripts, CI pipelines, or monitoring alerts through any registered adapter.
 

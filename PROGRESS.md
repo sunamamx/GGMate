@@ -17,7 +17,7 @@
 | **Part 1** | 项目脚手架、核心契约、安全防护、异步存储与本地 Mock 模拟器 | 已完成 | `pyproject.toml`、`src/ggmate/config.py`、`src/ggmate/core/{events,guard,storage,bus}.py`、`src/ggmate/adapters/{base,mock_cli}.py` | `tests/test_core_part1.py`（6 通过） |
 | **Part 2** | 混合路由、插件 SDK 与内置原神 / 星铁插件包 | 已完成 | `src/ggmate/core/{plugin_sdk,router}.py`、`src/ggmate/plugins/{system,hoyo_query,dps_calc,hoyo_checkin}/plugin.py` | `tests/test_plugins_part2.py`（5 通过） |
 | **Part 3** | LangGraph 自主 Agent 与多轮记忆 | 已完成 | `src/ggmate/agent/{llm,memory,graph}.py` | `tests/test_agent_part3.py`（6 通过） |
-| **Part 4** | 三大平台适配器（OneBot v11 / QQ 官方 / 微信可爱猫）与主动推送 API | 已完成 | `src/ggmate/adapters/{onebot_v11,qq_official,wechat_keaimao}.py`、`src/ggmate/api/push.py`、`tests/fixtures/*` | `tests/test_adapters_part4.py`（10 通过） |
+| **Part 4** | 三大平台适配器（OneBot v11 / QQ 官方 / 微信可爱猫）与主动推送 API | 已完成 | `src/ggmate/adapters/{onebot_v11,qq_official,wechat_keaimao}.py`、`src/ggmate/api/push.py`、`tests/fixtures/*` | `tests/test_adapters_part4.py`（13 通过） |
 | **Part 5** | 游戏百科 RAG 与多模态（视觉 / 语音识别 / 语音合成） | 已完成 | `src/ggmate/agent/{rag,multimodal}.py` | `tests/test_rag_multimodal_part5.py`（6 通过） |
 | **Part 6** | 无人值守定时调度器、Docker 容器化、CI 与开源文档 | 已完成 | `src/ggmate/scheduler/engine.py`、`Dockerfile`、`docker-compose.yml`、`.github/workflows/ci.yml`、`README*.md`、`docs/*` | `tests/test_scheduler_part6.py`（5 通过） |
 | **整体集成** | `create_app()` 全量装配、`lifespan` 生命周期与跨模块联调 | 已完成 | `src/ggmate/main.py` | `tests/test_app_integration.py`（2 通过） |
@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **112 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆/反推销与工具二分准则/CQ 码防泄漏与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **115 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、OneBot 群聊 `@` 提及保留与群友昵称缓存/API 还原、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆/反推销与工具二分准则/CQ 码防泄漏与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -150,6 +150,10 @@
   - **P0-3 消除 `cookie_bound` 推销诱因**：`src/ggmate/agent/memory.py`（`format_memory_context`）中文化并移除 `cookie_bound=yes/no`，增加静默参考约束，防止闲聊时主动提 UID 或催绑定。
   - **P1-1 净化旁听记忆**：`src/ggmate/core/group_chat.py` 将机器人发言人由 `GGMate(我)` 统一为 `派蒙(我)`，`format_ambient_context` 改为中文防模仿头部、折叠多行换行并将机器人历史回复截断至 140 字。
   - **验证**：同步更新 `tests/test_group_chat.py`、`tests/test_context_management.py` 并新增 3 条回归测试（纯图片/小程序卡片/空 `@` 不泄漏 CQ 码、`explicit` 注入群聊准则且不暴露 `cookie_bound`、旁听记忆换行折叠与截断），全量 `pytest` **112 passed**、`ruff` 0 告警。
+- **OneBot v11 群聊 `@` 提及保留与群友昵称还原（2027-01-02）**：
+  - **问题根因**：`OneBotV11Adapter.parse_event` 拼接 `clean_text` 时仅保留 `seg.type == "text"`，所有 `at` 段均被丢弃，导致 LLM 看不到消息中 `@其他群友` 的对象（例如 `@bot 记住这个人是大粪池@张志源` 被裁剪为 `记住这个人是大粪池`，bot 误认发言者本人）。
+  - **修复（`src/ggmate/adapters/onebot_v11.py`）**：解析 `at` 段保留可选 `name`；新增 `_build_clean_text` 过滤 `@bot` 自身但保留 `@其他群友`（`@群名片/昵称`）与 `@全体成员`；新增 2000 条上限的 `(group_id, user_id) -> 昵称` 内存缓存；新增 `resolve_event_mentions` / `_call_api`（同时支持 HTTP API 与 Reverse WS `echo` 回包），缓存未命中时并发调用 `get_group_member_info`（2s 超时、单条上限 5 人）补查昵称，失败自动兜底 `@QQ号`；客观审查补修 Reverse WS 重连竞态下 `finally` 误取消新连接 `_pending_echoes` 的问题与多提及并发补查。
+  - **验证**：在 `tests/test_adapters_part4.py` 新增 3 条用例覆盖缓存/`name`/`@all`/兜底、HTTP API 补查缓存复用与 Reverse WS `echo` 补查，全量 `pytest` **115 passed**、`ruff` 0 告警。
 
 ---
 

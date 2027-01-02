@@ -226,6 +226,167 @@ def test_onebot_router_webhook_and_reverse_ws() -> None:
             )
 
 
+def test_onebot_preserves_other_mentions_in_clean_text() -> None:
+    adapter = OneBotV11Adapter(OneBotAdapterConfig(enabled=True))
+
+    # 1) Another member speaks first -> cached by (group_id, user_id)
+    prev_msg = {
+        "post_type": "message",
+        "message_type": "group",
+        "self_id": 100001,
+        "group_id": 888999,
+        "user_id": 300003,
+        "sender": {"card": "张志源", "nickname": "小张"},
+        "message": [{"type": "text", "data": {"text": "大家好"}}],
+    }
+    assert adapter.parse_event(prev_msg) is not None
+
+    # 2) User mentions bot + cached member + named member + @all + unknown member
+    payload = {
+        "post_type": "message",
+        "message_type": "group",
+        "self_id": 100001,
+        "group_id": 888999,
+        "user_id": 200002,
+        "sender": {"card": "帕蒂沙兰"},
+        "message": [
+            {"type": "at", "data": {"qq": "100001"}},
+            {"type": "text", "data": {"text": " 记住这个人是大粪池"}},
+            {"type": "at", "data": {"qq": "300003"}},
+            {"type": "text", "data": {"text": "还有"}},
+            {"type": "at", "data": {"qq": "400004", "name": "@老王"}},
+            {"type": "at", "data": {"qq": "all"}},
+            {"type": "at", "data": {"qq": "500005"}},
+        ],
+    }
+    event = adapter.parse_event(payload)
+    assert event is not None
+    assert event.is_mentioned is True
+    assert event.clean_text == "记住这个人是大粪池 @张志源 还有 @老王 @全体成员 @500005"
+
+
+@pytest.mark.asyncio
+async def test_onebot_resolve_mentions_http_and_cache() -> None:
+    api_calls: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        api_calls.append({"url": str(request.url), "body": body})
+        if body.get("user_id") == 300003:
+            return httpx.Response(
+                200,
+                json={"status": "ok", "retcode": 0, "data": {"card": "张志源", "nickname": "小张"}},
+            )
+        return httpx.Response(500, text="error")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    adapter = OneBotV11Adapter(
+        OneBotAdapterConfig(enabled=True, api_base_url="http://onebot.local:5700"),
+        http_client=client,
+    )
+
+    payload = {
+        "post_type": "message",
+        "message_type": "group",
+        "self_id": 100001,
+        "group_id": 888999,
+        "user_id": 200002,
+        "sender": {"card": "帕蒂沙兰"},
+        "message": [
+            {"type": "at", "data": {"qq": "100001"}},
+            {"type": "text", "data": {"text": " 记住这个人是大粪池"}},
+            {"type": "at", "data": {"qq": "300003"}},
+            {"type": "text", "data": {"text": "和"}},
+            {"type": "at", "data": {"qq": "999999"}},
+        ],
+    }
+    event = adapter.parse_event(payload)
+    assert event is not None
+    assert event.clean_text == "记住这个人是大粪池 @300003 和 @999999"
+
+    await adapter.resolve_event_mentions(event)
+    assert event.clean_text == "记住这个人是大粪池 @张志源 和 @999999"
+    assert len(api_calls) == 2
+
+    # Second mention of 300003 hits cache directly in parse_event with no extra API call
+    event2 = adapter.parse_event(
+        {
+            **payload,
+            "message": [
+                {"type": "at", "data": {"qq": "100001"}},
+                {"type": "text", "data": {"text": " 再记一次"}},
+                {"type": "at", "data": {"qq": "300003"}},
+            ],
+        }
+    )
+    assert event2 is not None
+    assert event2.clean_text == "再记一次 @张志源"
+    await adapter.resolve_event_mentions(event2)
+    assert len(api_calls) == 2
+
+    await client.aclose()
+
+
+def test_onebot_reverse_ws_resolves_mention_via_echo() -> None:
+    received: list[MessageEvent] = []
+
+    async def on_event(event: MessageEvent) -> OutboundMessage | None:
+        received.append(event)
+        return OutboundMessage.reply_text(event, f"ACK:{event.clean_text}")
+
+    bus = EventBus(guard=Guard(GuardConfig()), handler=on_event)
+    adapter = OneBotV11Adapter(OneBotAdapterConfig(enabled=True, access_token="ws-token"))
+    bus.register_adapter(adapter)
+
+    app = FastAPI()
+    app.include_router(adapter.build_router(bus))
+
+    with (
+        TestClient(app) as tc,
+        tc.websocket_connect(
+            "/ws/onebot",
+            headers={"Authorization": "Bearer ws-token"},
+        ) as ws,
+    ):
+        ws.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "self_id": 100001,
+                "group_id": 888999,
+                "user_id": 200002,
+                "sender": {"card": "帕蒂沙兰"},
+                "message": [
+                    {"type": "at", "data": {"qq": "100001"}},
+                    {"type": "text", "data": {"text": " 记住这个人是大粪池"}},
+                    {"type": "at", "data": {"qq": "300003"}},
+                ],
+            }
+        )
+        # Adapter requests group member info over WS with an echo token
+        lookup_frame = ws.receive_json()
+        assert lookup_frame["action"] == "get_group_member_info"
+        assert lookup_frame["params"]["group_id"] == 888999
+        assert lookup_frame["params"]["user_id"] == 300003
+        ws.send_json(
+            {
+                "status": "ok",
+                "retcode": 0,
+                "data": {"card": "张志源", "nickname": "小张"},
+                "echo": lookup_frame["echo"],
+            }
+        )
+
+        outbound_frame = ws.receive_json()
+        assert outbound_frame["action"] == "send_group_msg"
+        assert any(
+            seg["type"] == "text" and "ACK:记住这个人是大粪池 @张志源" in seg["data"]["text"]
+            for seg in outbound_frame["params"]["message"]
+        )
+    assert len(received) == 1
+    assert received[0].clean_text == "记住这个人是大粪池 @张志源"
+
+
 # ---------------------------------------------------------------------------
 # 2. QQ Official Bot API v2 Adapter
 # ---------------------------------------------------------------------------

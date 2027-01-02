@@ -93,7 +93,8 @@ def _onebot_segment_to_media(seg_type: str, data: dict[str, Any]) -> MediaSegmen
         return MediaSegment.from_text(text) if text else None
     if seg_type == "at":
         qq = str(data.get("qq", ""))
-        return MediaSegment(type="at", target_id=qq)
+        raw_name = str(data.get("name", "") or "").strip().lstrip("@")
+        return MediaSegment(type="at", target_id=qq, text=raw_name or None)
     if seg_type == "image":
         url = data.get("url") or data.get("file")
         return MediaSegment.from_image(url=str(url) if url else None)
@@ -218,6 +219,9 @@ class OneBotV11Adapter(BaseAdapter):
 
     platform: Platform = Platform.ONEBOT_V11
 
+    _MEMBER_CACHE_MAX = 2000
+    _MAX_RESOLVE_MENTIONS_PER_EVENT = 5
+
     def __init__(
         self,
         config: OneBotAdapterConfig,
@@ -228,6 +232,57 @@ class OneBotV11Adapter(BaseAdapter):
         self._client: httpx.AsyncClient | None = http_client
         self._ws: WebSocket | None = None
         self.running: bool = False
+        self._member_name_cache: dict[tuple[str, str], str] = {}
+        self._pending_echoes: dict[str, asyncio.Future[dict[str, Any]]] = {}
+
+    def _remember_member_name(self, group_id: str, user_id: str, name: str) -> None:
+        cleaned = name.strip().lstrip("@")
+        if not group_id or not user_id or not cleaned or user_id.lower() == "all":
+            return
+        key = (group_id, user_id)
+        if key in self._member_name_cache:
+            self._member_name_cache[key] = cleaned
+            return
+        if len(self._member_name_cache) >= self._MEMBER_CACHE_MAX:
+            oldest_key = next(iter(self._member_name_cache))
+            self._member_name_cache.pop(oldest_key, None)
+        self._member_name_cache[key] = cleaned
+
+    def _build_clean_text(
+        self,
+        segments: list[MediaSegment],
+        *,
+        self_id: str,
+        group_id: str = "",
+    ) -> str:
+        """Build LLM/router-facing text, stripping @bot while preserving @other mentions."""
+        parts: list[str] = []
+        prev_was_at = False
+        for seg in segments:
+            if seg.type == "text" and seg.text:
+                text = seg.text
+                if prev_was_at and not text[0].isspace():
+                    parts.append(" ")
+                parts.append(text)
+                prev_was_at = False
+            elif seg.type == "at":
+                target = (seg.target_id or "").strip()
+                if not target or target == self_id:
+                    continue
+                if target.lower() == "all":
+                    mention = "@全体成员"
+                else:
+                    name = (
+                        (seg.text or "").strip().lstrip("@")
+                        or (self._member_name_cache.get((group_id, target), "") if group_id else "")
+                        or target
+                    )
+                    mention = f"@{name}"
+                if parts and not parts[-1][-1].isspace():
+                    parts.append(" ")
+                parts.append(mention)
+                prev_was_at = True
+        return "".join(parts).strip()
 
     async def start(self) -> None:
         if self._client is None:
@@ -286,12 +341,20 @@ class OneBotV11Adapter(BaseAdapter):
             raw_fallback = str(payload.get("raw_message", ""))
             segments = parse_cq_string(raw_fallback) if raw_fallback else []
 
+        if chat_type == ChatType.GROUP:
+            self._remember_member_name(channel_id, user_id, user_name)
+            for seg in segments:
+                if seg.type == "at" and seg.target_id and seg.text:
+                    self._remember_member_name(channel_id, seg.target_id, seg.text)
+
         is_mentioned = any(
             seg.type == "at" and seg.target_id == self_id for seg in segments
         )
-        clean_text = "".join(
-            seg.text for seg in segments if seg.type == "text" and seg.text
-        ).strip()
+        clean_text = self._build_clean_text(
+            segments,
+            self_id=self_id,
+            group_id=channel_id if chat_type == ChatType.GROUP else "",
+        )
         raw_text = str(payload.get("raw_message") or clean_text)
 
         ts_val = payload.get("time")
@@ -437,6 +500,105 @@ class OneBotV11Adapter(BaseAdapter):
         data = resp.json() if resp.content else {}
         return {"ok": True, "transport": "http", "action": action, "response": data}
 
+    async def _call_api(
+        self,
+        action: str,
+        params: dict[str, Any],
+        *,
+        timeout: float = 2.0,
+    ) -> dict[str, Any] | None:
+        """Invoke a OneBot v11 action and await its response over Reverse WS or HTTP."""
+        if self._ws is not None:
+            echo = uuid4().hex
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+            self._pending_echoes[echo] = fut
+            try:
+                await self._ws.send_json({"action": action, "params": params, "echo": echo})
+                return await asyncio.wait_for(fut, timeout=timeout)
+            except Exception as exc:
+                logger.debug("OneBot WS API call %s failed: %s", action, exc)
+                return None
+            finally:
+                self._pending_echoes.pop(echo, None)
+
+        if not self.config.api_base_url:
+            return None
+        client = self._get_client()
+        url = f"{self.config.api_base_url.rstrip('/')}/{action}"
+        headers: dict[str, str] = {}
+        if self.config.access_token:
+            headers["Authorization"] = f"Bearer {self.config.access_token}"
+        try:
+            resp = await client.post(url, json=params, headers=headers, timeout=timeout)
+            resp.raise_for_status()
+            data = resp.json() if resp.content else {}
+            return data if isinstance(data, dict) else None
+        except Exception as exc:
+            logger.debug("OneBot HTTP API call %s failed: %s", action, exc)
+            return None
+
+    async def _fetch_group_member_name(self, group_id: str, user_id: str) -> str:
+        resp = await self._call_api(
+            "get_group_member_info",
+            {
+                "group_id": _maybe_int(group_id),
+                "user_id": _maybe_int(user_id),
+                "no_cache": False,
+            },
+            timeout=2.0,
+        )
+        if not isinstance(resp, dict):
+            return ""
+        data = resp.get("data")
+        if not isinstance(data, dict):
+            return ""
+        return str(data.get("card") or data.get("nickname") or "").strip().lstrip("@")
+
+    async def resolve_event_mentions(self, event: MessageEvent) -> MessageEvent:
+        """Best-effort resolve unresolved @user mentions in group messages to display names."""
+        if event.chat_type != ChatType.GROUP or not event.channel_id:
+            return event
+
+        unresolved: list[str] = []
+        seen: set[str] = set()
+        for seg in event.segments:
+            if seg.type != "at":
+                continue
+            target = (seg.target_id or "").strip()
+            if not target or target == event.bot_id or target.lower() == "all":
+                continue
+            if seg.text or (event.channel_id, target) in self._member_name_cache:
+                continue
+            if target not in seen:
+                seen.add(target)
+                unresolved.append(target)
+                if len(unresolved) >= self._MAX_RESOLVE_MENTIONS_PER_EVENT:
+                    break
+
+        if not unresolved:
+            return event
+
+        names = await asyncio.gather(
+            *(self._fetch_group_member_name(event.channel_id, qq) for qq in unresolved)
+        )
+        updated = False
+        for qq, name in zip(unresolved, names, strict=True):
+            if name:
+                self._remember_member_name(event.channel_id, qq, name)
+                for seg in event.segments:
+                    if seg.type == "at" and (seg.target_id or "").strip() == qq and not seg.text:
+                        seg.text = name
+                updated = True
+
+        if updated:
+            event.clean_text = self._build_clean_text(
+                event.segments,
+                self_id=event.bot_id,
+                group_id=event.channel_id,
+            )
+        return event
+
     async def send(self, msg: OutboundMessage) -> dict[str, Any]:
         """Send an OutboundMessage via active Reverse WS or HTTP API."""
         action, params = self.build_outbound_payload(msg)
@@ -472,6 +634,7 @@ class OneBotV11Adapter(BaseAdapter):
             if event is None:
                 return {"status": "ignored"}
 
+            await self.resolve_event_mentions(event)
             await bus.publish(event)
             return {"status": "ok", "event_id": event.event_id}
 
@@ -489,6 +652,7 @@ class OneBotV11Adapter(BaseAdapter):
 
             async def _dispatch(evt: MessageEvent) -> None:
                 try:
+                    await self.resolve_event_mentions(evt)
                     await bus.publish(evt)
                 except Exception as exc:
                     logger.exception("OneBot Reverse WS event dispatch failed: %s", exc)
@@ -497,6 +661,12 @@ class OneBotV11Adapter(BaseAdapter):
                 while True:
                     payload = await websocket.receive_json()
                     if isinstance(payload, dict):
+                        echo = payload.get("echo")
+                        if isinstance(echo, str) and echo in self._pending_echoes:
+                            fut = self._pending_echoes.pop(echo, None)
+                            if fut is not None and not fut.done():
+                                fut.set_result(payload)
+                            continue
                         event = self.parse_event(payload)
                         if event is not None:
                             task = asyncio.create_task(_dispatch(event))
@@ -507,5 +677,9 @@ class OneBotV11Adapter(BaseAdapter):
             finally:
                 if self._ws is websocket:
                     self._ws = None
+                    for fut in list(self._pending_echoes.values()):
+                        if not fut.done():
+                            fut.cancel()
+                    self._pending_echoes.clear()
 
         return router

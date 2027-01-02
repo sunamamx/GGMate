@@ -125,6 +125,11 @@
   - **修复**：`plugin_sdk.command()` 新增 `suffix` 后缀式中文命令（`#火神面板`/`#火神面板 104724563`/`#火神 面板` 直接走 `cmd_uid` 纯图片快路径，`router` 兼容命名分组参数）；重写系统提示词：面板图默认输出 `[SKIP]`，只有用户明确要分析/建议时才输出文字且必须先经 `kb_search`/`web_search` 检索地基；`query_player_panel` 工具结果新增机器可读 `image_only_default=True`，`AutonomousAgent` 新增硬护栏：本轮若挂载面板图且未调用任何检索工具，强制丢弃未检索文字（`[SKIP]`，含 `max_steps` 兜底分支），且不写入短期记忆；用户明确问配队/建议且已调用检索时才保留文字。
   - **复盘补修（客观审查）**：`metadata.py` 中别名「火神」同时挂在班尼特与玛薇卡上且班尼特先注册，`#火神面板` 会被 `_find_character_in_panel` 解析成班尼特（落回全员面板列表卡）；已移除班尼特的 meme 别名「火神」，`#火神面板` 稳定命中玛薇卡角色详情卡。
   - **验证**：新增 `test_panel_image_only_guard_drops_ungrounded_text`、`test_panel_image_with_grounded_kb_search_keeps_text`、`test_panel_image_only_guard_applies_at_max_steps`（`tests/test_agent_part3.py`）与 `#火神面板`/`#火神面板 104724563` 快路径、别名解析、旧前缀兼容断言（`tests/test_panel_render.py`），全量 `pytest` **104 passed**，`ruff` 0 告警。
+- **活动日历祈愿时间与挪德卡莱/至冬天赋本修复（已提交推送，CD 部署 `zzh`）**：
+  - **祈愿/活动真实起止时间**：`calendar.py` 新增 `getAnnContent` 公告正文抓取与解析（`_strip_html`、`_extract_period_from_content`、`_parse_version_open_times`），不再用 `getAnnList` 的公告展示期（如尼可/法尔伽/神铸赋形公告 12-31 发布即显示为已开始），改为读取正文的「祈愿时间」「整体活动时间/活动时间」；「X.Y版本更新后」按版本更新说明的维护开始时间 + 预计完成小时数解析，解析失败才回退接口时间。
+  - **挪德卡莱 / 至冬天赋书**：`metadata.py` 补齐 `TALENT_BOOKS`（挪德卡莱：月光/乐园/浪迹；至冬：慈爱/坚忍/荣光）与 `TALENT_BOOK_ICONS`（104358–104373），修正纳塔「焚燃」→「焚燔」及 6.x/7.x 角色地区与天赋日归属（含 10000133 桑多涅图标、10000136 米提亚等），新增 `_EXTRA_TALENT_ROSTER` 收纳尚未纳入伤害模型名册的杜林/雅珂达/洛恩/布伦妮/瓦列里/沃雅妮莎/薇斯纳/达妮卡/阿罗夏/奥黛塔（仅参与天赋轮换，保持「元数据角色均有伤害模型」约束）；`cards.py` 补充两地区配色，`scripts/fetch_encyclopedia.py` 同步天赋开放日表。
+  - **验证**：新增公告正文时间解析、挪德卡莱/至冬天赋分组回归用例（`tests/test_panel_render.py`），全量 `pytest` **105 passed**，`ruff` 0 告警，并用实网公告 + Chromium 真实渲染日历图肉眼确认祈愿条显示「3 天后开始」、天赋矩阵出现挪德卡莱·浪迹与至冬·荣光分组及图标。
+  - **客观复审**：核对 `calendar.py` 解析逻辑（标签优先级、`版本更新后` 以维护开始 + 预计完成小时换算、解析失败回退接口时间）与 `metadata.py` 角色归属/四星/天赋日无冲突，复审当日实网复测祈愿「尼可/法尔伽/神铸赋形」仍为「3 天后开始」，未发现阻塞性缺陷；遗留：日历条仍按 18 条上限截断（既有设计，可能挤掉靠后活动）、`_EXTRA_TALENT_ROSTER` 角色故意不进 `self.characters` 以避免破坏伤害模型覆盖约束（故 `#杜林面板` 暂不可按角色名命中）、武器突破材料副本是否上图待用户决定。
 
 ---
 

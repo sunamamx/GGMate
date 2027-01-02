@@ -12,7 +12,12 @@ import pytest
 
 from ggmate.core.events import ChatType, MessageEvent, OutboundMessage, Platform, ToolContext
 from ggmate.core.storage import AccountStore, Database, PanelCacheStore
-from ggmate.plugins.hoyo_query.calendar import CN_TZ, build_calendar_viewmodel
+from ggmate.plugins.hoyo_query.calendar import (
+    CN_TZ,
+    _extract_period_from_content,
+    _parse_version_open_times,
+    build_calendar_viewmodel,
+)
 from ggmate.plugins.hoyo_query.cards import (
     render_artifact_detail_card,
     render_calendar_card,
@@ -192,7 +197,8 @@ def test_metadata_resolves_previously_unknown_ids_and_aliases(tmp_path: Path) ->
     assert store.get_character("10000149").name == "安娜丝塔夏"  # type: ignore[union-attr]
     assert store.get_character("10000149").element == "Cryo"  # type: ignore[union-attr]
     assert store.get_character("10000149").icon == "UI_AvatarIcon_Anastasya"  # type: ignore[union-attr]
-    assert store.get_character("10000137").name == "米提亚"  # type: ignore[union-attr]
+    assert store.get_character("10000136").name == "米提亚"  # type: ignore[union-attr]
+    assert store.get_character("10000137") is None  # 瓦列里仅在日历天赋轮换名册中
     assert store.resolve_character_name("安娜斯塔夏").id == "10000149"  # type: ignore[union-attr]
 
     assert store.resolve_character_name("雷神").id == "10000052"  # type: ignore[union-attr]
@@ -202,6 +208,82 @@ def test_metadata_resolves_previously_unknown_ids_and_aliases(tmp_path: Path) ->
     groups = store.get_characters_for_talent_weekday(4)  # Friday -> day_group 2
     assert len(groups) >= 5
     assert any(g["region"] == "璃月" and g["book"] == "勤劳" for g in groups)
+    # 挪德卡莱「乐园」与至冬「坚忍」均为周二/周五/周日
+    nod_paradise = next((g for g in groups if g["region"] == "挪德卡莱" and g["book"] == "乐园"), None)
+    assert nod_paradise is not None
+    assert {"尼可", "奈芙尔", "爱诺", "叶洛亚"} <= {c.name for c in nod_paradise["characters"]}
+    snez_endure = next((g for g in groups if g["region"] == "至冬" and g["book"] == "坚忍"), None)
+    assert snez_endure is not None
+    assert {"沃雅妮莎", "阿罗夏"} <= {c.name for c in snez_endure["characters"]}
+    # 周六：挪德卡莱「浪迹」与至冬「荣光」
+    sat_groups = store.get_characters_for_talent_weekday(5)
+    assert any(g["region"] == "挪德卡莱" and g["book"] == "浪迹" for g in sat_groups)
+    snez_glory = next((g for g in sat_groups if g["region"] == "至冬" and g["book"] == "荣光"), None)
+    assert snez_glory is not None
+    assert {"达妮卡", "瓦列里", "薇斯纳"} <= {c.name for c in snez_glory["characters"]}
+    # 周一：挪德卡莱「月光」与至冬「慈爱」
+    mon_groups = store.get_characters_for_talent_weekday(0)
+    nod_moon = next((g for g in mon_groups if g["region"] == "挪德卡莱" and g["book"] == "月光"), None)
+    assert nod_moon is not None
+    assert {"菈乌玛", "少女"} <= {c.name for c in nod_moon["characters"]}
+    snez_love = next((g for g in mon_groups if g["region"] == "至冬" and g["book"] == "慈爱"), None)
+    assert snez_love is not None
+    assert {"安娜丝塔夏", "米提亚", "奥黛塔"} <= {c.name for c in snez_love["characters"]}
+    # 蒙德·诗文含杜林；纳塔书本名称为「焚燔」
+    wed_groups = store.get_characters_for_talent_weekday(2)
+    mond_story = next((g for g in wed_groups if g["region"] == "蒙德" and g["book"] == "诗文"), None)
+    assert mond_story is not None and "杜林" in {c.name for c in mond_story["characters"]}
+    tue_groups = store.get_characters_for_talent_weekday(1)
+    assert any(g["region"] == "纳塔" and g["book"] == "焚燔" for g in tue_groups)
+
+
+def test_calendar_announcement_period_prefers_body_over_display_window() -> None:
+    api_start = datetime(2026, 12, 31, 16, 0, tzinfo=CN_TZ)
+    api_end = datetime(2027, 1, 26, 14, 59, tzinfo=CN_TZ)
+    wish_html = "〓祈愿介绍〓 祈愿时间 概率提升角色（5星） 2027/01/05 18:00 ~ 2027/01/26 14:59"
+    start, end = _extract_period_from_content(wish_html, "gacha", api_start=api_start, api_end=api_end)
+    assert start == datetime(2027, 1, 5, 18, 0, tzinfo=CN_TZ)
+    assert end == datetime(2027, 1, 26, 14, 59, tzinfo=CN_TZ)
+
+    # "版本更新后" 通过版本更新说明解析（06:00 开始 + 预计5小时 = 11:00）
+    entries = [
+        ("「她所眷爱的世界」7.3版本更新说明", "〓更新时间〓 2026/12/16 06:00 开始，预计5个小时完成。"),
+    ]
+    opens = _parse_version_open_times(entries)
+    assert opens["7.3"] == datetime(2026, 12, 16, 11, 0, tzinfo=CN_TZ)
+    old_html = "〓祈愿介绍〓 祈愿时间 概率提升角色 7.3版本更新后 ~ 2027/01/05 17:59"
+    s2, e2 = _extract_period_from_content(
+        old_html,
+        "gacha",
+        api_start=datetime(2026, 12, 14, 12, 0, tzinfo=CN_TZ),
+        api_end=datetime(2027, 1, 5, 17, 59, tzinfo=CN_TZ),
+        version_open_times=opens,
+    )
+    assert s2 == datetime(2026, 12, 16, 11, 0, tzinfo=CN_TZ)
+    assert e2 == datetime(2027, 1, 5, 17, 59, tzinfo=CN_TZ)
+
+    # 活动公告取「整体活动时间」而非子阶段/爆发期
+    event_html = "活动时间 整体活动时间： 2026/12/23 10:00 ~ 2027/01/26 03:59 紊乱爆发期： 2026/12/23 10:00 ~ 2027/01/02 03:59"
+    s3, e3 = _extract_period_from_content(
+        event_html,
+        "event",
+        api_start=datetime(2026, 12, 21, 12, 0, tzinfo=CN_TZ),
+        api_end=datetime(2027, 1, 26, 3, 59, tzinfo=CN_TZ),
+    )
+    assert s3 == datetime(2026, 12, 23, 10, 0, tzinfo=CN_TZ)
+    # 表格型活动时间取前两个日期
+    table_html = "活动时间 活动内容 开启时间 结束时间 第一阶段 2026/12/31 10:00 2027/01/18 03:59 第二阶段 2027/01/02 04:00"
+    s4, e4 = _extract_period_from_content(
+        table_html,
+        "event",
+        api_start=datetime(2026, 12, 29, 12, 0, tzinfo=CN_TZ),
+        api_end=datetime(2027, 1, 18, 3, 59, tzinfo=CN_TZ),
+    )
+    assert s4 == datetime(2026, 12, 31, 10, 0, tzinfo=CN_TZ)
+    assert e4 == datetime(2027, 1, 18, 3, 59, tzinfo=CN_TZ)
+    # 无法解析时回退公告接口时间
+    fallback = _extract_period_from_content("无时间信息", "event", api_start=api_start, api_end=api_end)
+    assert fallback == (api_start, api_end)
 
 
 def test_enka_parse_and_artifact_scoring(tmp_path: Path) -> None:

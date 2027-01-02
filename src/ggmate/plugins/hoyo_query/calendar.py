@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -18,7 +19,19 @@ ANN_LIST_URL = (
     "https://hk4e-api.mihoyo.com/common/hk4e_cn/announcement/api/getAnnList"
     "?game=hk4e&game_biz=hk4e_cn&lang=zh-cn&bundle_id=hk4e_cn&platform=pc&region=cn_gf01&level=55&uid=100000000"
 )
+ANN_CONTENT_URL = (
+    "https://hk4e-api.mihoyo.com/common/hk4e_cn/announcement/api/getAnnContent"
+    "?game=hk4e&game_biz=hk4e_cn&lang=zh-cn&bundle_id=hk4e_cn&platform=pc&region=cn_gf01&level=55&uid=100000000"
+)
 WEEKDAY_CN = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+# Labels in announcement bodies that precede the real event/wish period (not the post display window).
+_PERIOD_LABELS: dict[str, tuple[str, ...]] = {
+    "gacha": ("祈愿时间",),
+    "event": ("整体活动时间", "活动时间", "获取奖励时限"),
+}
+_PERIOD_TOKEN_RE = re.compile(
+    r"(?:(?P<ver>\d+(?:\.\d+)?)\s*版本更新后|版本更新后|(?P<dt>\d{4}/\d{1,2}/\d{1,2}\s+\d{1,2}:\d{2}))"
+)
 
 
 def _format_remaining(now: datetime, start: datetime, end: datetime) -> str:
@@ -46,6 +59,74 @@ def _parse_cn_dt(text: str) -> datetime | None:
         except ValueError:
             continue
     return None
+
+
+def _strip_html(text: str) -> str:
+    plain = html.unescape(text or "")
+    plain = re.sub(r"<[^>]+>", " ", plain)
+    return re.sub(r"\s+", " ", plain).strip()
+
+
+def _parse_slash_dt(text: str) -> datetime | None:
+    norm = re.sub(r"\s+", " ", text.strip())
+    try:
+        return datetime.strptime(norm, "%Y/%m/%d %H:%M").replace(tzinfo=CN_TZ)
+    except ValueError:
+        return None
+
+
+def _parse_version_open_times(entries: list[tuple[str, str]]) -> dict[str, datetime]:
+    """Resolve 'X.Y版本更新后' to maintenance start + estimated completion duration."""
+    opens: dict[str, datetime] = {}
+    for title, plain in entries:
+        m = re.search(r"(\d+\.\d+)\s*版本更新说明", title)
+        if not m:
+            continue
+        t = re.search(r"更新时间\D{0,6}(\d{4}/\d{1,2}/\d{1,2}\s+\d{1,2}:\d{2})", plain)
+        if not t:
+            continue
+        dt = _parse_slash_dt(t.group(1))
+        if dt is None:
+            continue
+        dur = re.search(r"预计\s*(\d+)\s*个小时完成", plain)
+        if dur:
+            dt += timedelta(hours=int(dur.group(1)))
+        opens[m.group(1)] = dt
+    return opens
+
+
+def _extract_period_from_content(
+    content_html: str,
+    category: str,
+    *,
+    api_start: datetime,
+    api_end: datetime,
+    version_open_times: dict[str, datetime] | None = None,
+) -> tuple[datetime, datetime]:
+    """Use the real period written in the announcement body instead of the post's display window."""
+    plain = _strip_html(content_html)
+    if not plain:
+        return api_start, api_end
+    opens = version_open_times or {}
+    for label in _PERIOD_LABELS.get(category, ()):
+        idx = plain.find(label)
+        if idx < 0:
+            continue
+        window = plain[idx : idx + 260]
+        tokens: list[datetime] = []
+        for m in _PERIOD_TOKEN_RE.finditer(window):
+            if m.group("dt"):
+                dt = _parse_slash_dt(m.group("dt"))
+            else:
+                ver = m.group("ver")
+                dt = opens.get(ver) if ver else (max(opens.values()) if opens else None)
+            if dt is not None:
+                tokens.append(dt)
+            if len(tokens) == 2:
+                break
+        if len(tokens) == 2 and tokens[0] < tokens[1]:
+            return tokens[0], tokens[1]
+    return api_start, api_end
 
 
 def _build_local_recurring_events(now: datetime) -> list[dict[str, Any]]:
@@ -107,6 +188,22 @@ async def fetch_official_announcements(
         resp = await client.get(ANN_LIST_URL)
         resp.raise_for_status()
         payload = resp.json()
+        content_by_id: dict[str, str] = {}
+        content_entries: list[tuple[str, str]] = []
+        try:
+            content_resp = await client.get(ANN_CONTENT_URL)
+            if content_resp.status_code == 200:
+                for entry in (content_resp.json().get("data") or {}).get("list") or []:
+                    aid = str(entry.get("ann_id") or "")
+                    c_title = str(entry.get("title") or "").strip()
+                    c_html = str(entry.get("content") or "")
+                    if aid:
+                        content_by_id[aid] = c_html
+                    if c_title:
+                        content_entries.append((c_title, _strip_html(c_html)))
+        except Exception as exc:
+            logger.debug("Failed to fetch miHoYo announcement contents: %s", exc)
+        version_open_times = _parse_version_open_times(content_entries)
         for group in payload.get("data", {}).get("list", []):
             for ann in group.get("list", []):
                 title = str(ann.get("title") or "").strip()
@@ -135,6 +232,15 @@ async def fetch_official_announcements(
                 if start_dt is None or end_dt is None:
                     continue
                 cat = "gacha" if any(k in title for k in ("祈愿", "神铸赋形", "集录祈愿")) else "event"
+                content_html = content_by_id.get(str(ann.get("ann_id") or ""), "")
+                if content_html:
+                    start_dt, end_dt = _extract_period_from_content(
+                        content_html,
+                        cat,
+                        api_start=start_dt,
+                        api_end=end_dt,
+                        version_open_times=version_open_times,
+                    )
                 items.append(
                     {
                         "title": re.sub(r"\s+", " ", title),

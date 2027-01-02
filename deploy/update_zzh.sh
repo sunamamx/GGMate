@@ -33,6 +33,10 @@ git pull --ff-only origin "${BRANCH}"
 
 if git diff --name-only "${PREV_COMMIT}" "${TARGET_COMMIT}" | grep -qx "pyproject.toml"; then
   echo "[deploy] pyproject.toml changed; updating editable install..."
+  if ! "${APP_DIR}/.venv/bin/python" -c "import hatchling" 2>/dev/null; then
+    echo "[deploy] Installing missing build backend hatchling..."
+    "${VENV_PIP}" install "hatchling>=1.25.0"
+  fi
   "${VENV_PIP}" install --no-build-isolation -e .
 fi
 

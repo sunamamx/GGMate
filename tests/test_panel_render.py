@@ -199,7 +199,10 @@ def test_metadata_resolves_previously_unknown_ids_and_aliases(tmp_path: Path) ->
     assert store.get_character("10000149").element == "Cryo"  # type: ignore[union-attr]
     assert store.get_character("10000149").icon == "UI_AvatarIcon_Anastasya"  # type: ignore[union-attr]
     assert store.get_character("10000136").name == "米提亚"  # type: ignore[union-attr]
-    assert store.get_character("10000137") is None  # 瓦列里仅在日历天赋轮换名册中
+    assert store.get_character("10000137").name == "瓦列里"  # type: ignore[union-attr]
+    assert store.get_character("10000137").element == "Electro"  # type: ignore[union-attr]
+    assert store.get_character("10000123").name == "杜林"  # type: ignore[union-attr]
+    assert store.get_character("10000150").name == "奥黛塔"  # type: ignore[union-attr]
     assert store.resolve_character_name("安娜斯塔夏").id == "10000149"  # type: ignore[union-attr]
 
     assert store.resolve_character_name("雷神").id == "10000052"  # type: ignore[union-attr]

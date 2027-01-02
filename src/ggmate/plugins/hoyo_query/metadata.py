@@ -466,32 +466,25 @@ _RAW_GENSHIN_META: dict[str, tuple[str, str, str, str, int, str, tuple[str, ...]
     "10000120": ("菲林斯", "Electro", "UI_AvatarIcon_Flins", "挪德卡莱", 3, "", ("flins",)),
     "10000121": ("爱诺", "Hydro", "UI_AvatarIcon_Aino", "挪德卡莱", 2, "", ("aino",)),
     "10000122": ("奈芙尔", "Dendro", "UI_AvatarIcon_Nefer", "挪德卡莱", 2, "", ("nefer",)),
+    "10000123": ("杜林", "Pyro", "UI_AvatarIcon_Durin", "蒙德", 3, "03-14", ("durin",)),
+    "10000124": ("雅珂达", "Anemo", "UI_AvatarIcon_Jahoda", "挪德卡莱", 3, "01-05", ("jahoda",)),
     "10000125": ("少女", "Hydro", "UI_AvatarIcon_Columbina", "挪德卡莱", 1, "", ("哥伦比娅", "columbina")),
     "10000126": ("兹白", "Geo", "UI_AvatarIcon_Zibai", "璃月", 3, "", ("zibai",)),
     "10000127": ("叶洛亚", "Geo", "UI_AvatarIcon_Illuga", "挪德卡莱", 2, "", ("illuga",)),
     "10000128": ("法尔伽", "Anemo", "UI_AvatarIcon_Varka", "蒙德", 1, "", ("大团长", "varka")),
+    "10000129": ("洛恩", "Cryo", "UI_AvatarIcon_Lohen", "蒙德", 2, "04-03", ("lohen",)),
     "10000130": ("莉奈娅", "Geo", "UI_AvatarIcon_Linnea", "挪德卡莱", 3, "", ("linnea",)),
     "10000131": ("尼可", "Pyro", "UI_AvatarIcon_Nicole", "挪德卡莱", 2, "", ("nicole",)),
+    "10000132": ("布伦妮", "Anemo", "UI_AvatarIcon_Prune", "蒙德", 2, "11-20", ("prune", "brunie")),
     "10000133": ("桑多涅", "Cryo", "UI_AvatarIcon_MarionetteNew", "挪德卡莱", 3, "", ("木偶", "sandrone")),
     "10000136": ("米提亚", "Electro", "UI_AvatarIcon_Mitya", "至冬", 1, "", ("mitia", "mitya")),
+    "10000137": ("瓦列里", "Electro", "UI_AvatarIcon_Valeriy", "至冬", 3, "03-24", ("valeriy",)),
+    "10000140": ("沃雅妮莎", "Hydro", "UI_AvatarIcon_Vodyanitsa", "至冬", 2, "03-29", ("vodyanitsa",)),
+    "10000143": ("薇斯纳", "Anemo", "UI_AvatarIcon_Vesna", "至冬", 3, "02-04", ("vesna",)),
+    "10000147": ("达妮卡", "Electro", "UI_AvatarIcon_Danica", "至冬", 3, "04-09", ("danica",)),
+    "10000148": ("阿罗夏", "Electro", "UI_AvatarIcon_Alyosha", "至冬", 2, "02-09", ("alyosha",)),
     "10000149": ("安娜丝塔夏", "Cryo", "UI_AvatarIcon_Anastasya", "至冬", 1, "", ("冰神", "安娜斯塔夏", "anastasya", "anastasia")),
-}
-
-# Playable 6.x/7.x characters not yet covered by the built-in damage-model registry.
-# Kept separate from _RAW_GENSHIN_META so the talent calendar (天赋书轮换) covers them
-# without breaking the "every metadata character has a dedicated damage spec" invariant.
-# Tuple format: (name, element, icon_key, region, talent_day)
-_EXTRA_TALENT_ROSTER: dict[str, tuple[str, str, str, str, int]] = {
-    "10000123": ("杜林", "Pyro", "UI_AvatarIcon_Durin", "蒙德", 3),
-    "10000124": ("雅珂达", "Anemo", "UI_AvatarIcon_Jahoda", "挪德卡莱", 3),
-    "10000129": ("洛恩", "Cryo", "UI_AvatarIcon_Lohen", "蒙德", 2),
-    "10000132": ("布伦妮", "Anemo", "UI_AvatarIcon_Prune", "蒙德", 2),
-    "10000137": ("瓦列里", "Electro", "UI_AvatarIcon_Valeriy", "至冬", 3),
-    "10000140": ("沃雅妮莎", "Hydro", "UI_AvatarIcon_Vodyanitsa", "至冬", 2),
-    "10000143": ("薇斯纳", "Anemo", "UI_AvatarIcon_Vesna", "至冬", 3),
-    "10000147": ("达妮卡", "Electro", "UI_AvatarIcon_Danica", "至冬", 3),
-    "10000148": ("阿罗夏", "Electro", "UI_AvatarIcon_Alyosha", "至冬", 2),
-    "10000150": ("奥黛塔", "Cryo", "UI_AvatarIcon_Odette", "至冬", 1),
+    "10000150": ("奥黛塔", "Cryo", "UI_AvatarIcon_Odette", "至冬", 1, "02-20", ("odette",)),
 }
 
 
@@ -1033,20 +1026,7 @@ class GameMetadataStore:
     def get_characters_for_talent_weekday(self, weekday: int) -> list[dict[str, Any]]:
         """Return characters grouped by region + talent book for Python weekday (0=Mon..6=Sun)."""
         day_groups = (1, 2, 3) if weekday == 6 else ((weekday % 3) + 1,)
-        extra_chars = [
-            CharacterMeta(
-                id=cid,
-                name=name,
-                element=element,
-                rarity=4 if cid in FOUR_STAR_CHAR_IDS else 5,
-                icon=icon,
-                region=region,
-                talent_day=tday,
-            )
-            for cid, (name, element, icon, region, tday) in _EXTRA_TALENT_ROSTER.items()
-            if cid not in _RAW_GENSHIN_META
-        ]
-        roster = list(self.characters.values()) + extra_chars
+        roster = list(self.characters.values())
 
         grouped: list[dict[str, Any]] = []
         for region, books in TALENT_BOOKS.items():

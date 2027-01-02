@@ -35,7 +35,7 @@ from ggmate.core.group_chat import (
 from ggmate.core.guard import Guard
 from ggmate.core.plugin_sdk import PluginRegistry
 from ggmate.core.router import HybridRouter
-from ggmate.core.storage import AccountStore, Database
+from ggmate.core.storage import AccountStore, Database, GroupChatSettingStore
 
 
 class FakeClock:
@@ -494,3 +494,92 @@ def test_ambient_context_collapses_newlines_and_truncates_long_bot_reply() -> No
     assert lines[1].startswith("- 派蒙(我): ")
     assert lines[1].endswith("…")
     assert len(lines[1]) < 165
+
+
+@pytest.mark.asyncio
+async def test_chat_toggle_persists_across_restart(tmp_path: Path) -> None:
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'group_settings.db').as_posix()}")
+    await db.init_db()
+    try:
+        store = GroupChatSettingStore(db)
+        # Default config has proactive chat disabled globally
+        cfg = ProactiveChatConfig(enabled=False, platforms=["onebot_v11"])
+        router_cfg = RouterConfig(proactive_chat=cfg)
+        guard = Guard(GuardConfig(owner_ids=["owner_1"]))
+
+        mgr1 = GroupChatManager(cfg, setting_store=store)
+        reg1 = PluginRegistry()
+        reg1.register(GroupChatPlugin(manager=mgr1))
+        router1 = HybridRouter(config=router_cfg, registry=reg1, guard=guard, group_chat=mgr1)
+
+        on_reply = await router1.route(_group_event("#chat on", channel_id="g100", user_id="owner_1"))
+        assert on_reply is not None and "已开启" in on_reply.text
+        assert "写入数据库失败" not in on_reply.text
+        assert mgr1.is_proactive_enabled("onebot_v11", "g100")
+
+        # Simulate process restart with a fresh GroupChatManager backed by the same DB
+        mgr2 = GroupChatManager(cfg, setting_store=store, rng=SequencedRNG([0.9]))
+        assert not mgr2.is_proactive_enabled("onebot_v11", "g100")
+        loaded = await mgr2.load_persisted_settings()
+        assert loaded == 1
+        assert mgr2.is_proactive_enabled("onebot_v11", "g100")
+
+        # After restart, @mention activates the free-chat window and follow-up message gets replied
+        d_mention = mgr2.evaluate(
+            _group_event("继续", channel_id="g100", is_mentioned=True),
+            explicitly_triggered=True,
+        )
+        assert d_mention.should_reply and d_mention.state == "active"
+
+        d_followup = mgr2.evaluate(
+            _group_event("刚才的上下文还在吗", channel_id="g100"),
+            explicitly_triggered=False,
+        )
+        assert d_followup.should_reply and d_followup.mode == "active_chat"
+
+        # Toggle off and verify it persists across another restart (even if config enables globally)
+        reg2 = PluginRegistry()
+        reg2.register(GroupChatPlugin(manager=mgr2))
+        router2 = HybridRouter(config=router_cfg, registry=reg2, guard=guard, group_chat=mgr2)
+        off_reply = await router2.route(
+            _group_event("#chat off", channel_id="g100", user_id="owner_1")
+        )
+        assert off_reply is not None and "已关闭" in off_reply.text
+
+        cfg_enabled = ProactiveChatConfig(enabled=True, platforms=["onebot_v11"])
+        mgr3 = GroupChatManager(cfg_enabled, setting_store=store)
+        await mgr3.load_persisted_settings()
+        assert not mgr3.is_proactive_enabled("onebot_v11", "g100")
+        assert mgr3.is_proactive_enabled("onebot_v11", "g200")
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_chat_toggle_reports_db_write_failure() -> None:
+    class _BrokenStore:
+        async def load_all(self) -> dict[tuple[str, str], bool]:
+            raise RuntimeError("db offline")
+
+        async def set_enabled(self, platform: str, channel_id: str, enabled: bool) -> None:
+            del platform, channel_id, enabled
+            raise RuntimeError("write failed")
+
+    cfg = ProactiveChatConfig(enabled=False, platforms=["onebot_v11"])
+    mgr = GroupChatManager(cfg, setting_store=_BrokenStore())  # type: ignore[arg-type]
+    assert await mgr.load_persisted_settings() == 0
+
+    reg = PluginRegistry()
+    reg.register(GroupChatPlugin(manager=mgr))
+    router = HybridRouter(
+        config=RouterConfig(proactive_chat=cfg),
+        registry=reg,
+        guard=Guard(GuardConfig(owner_ids=["owner_1"])),
+        group_chat=mgr,
+    )
+
+    on_reply = await router.route(_group_event("#chat on", channel_id="g100", user_id="owner_1"))
+    assert on_reply is not None
+    assert "已开启" in on_reply.text
+    assert "写入数据库失败" in on_reply.text
+    assert mgr.is_proactive_enabled("onebot_v11", "g100")

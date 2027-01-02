@@ -32,6 +32,7 @@ from ggmate.core.router import HybridRouter
 from ggmate.core.storage import (
     AccountStore,
     Database,
+    GroupChatSettingStore,
     KBDocumentStore,
     KBImageStore,
     PanelCacheStore,
@@ -154,10 +155,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     multimodal = MultimodalPipeline(config=cfg.multimodal, api_key=cfg.llm.api_key)
 
     # Group ambient memory & proactive chat controller
+    group_chat_store = GroupChatSettingStore(db)
     group_chat = GroupChatManager(
         cfg.router.proactive_chat,
         redis_url=cfg.memory.redis_url,
         ttl_seconds=cfg.memory.ttl_seconds,
+        setting_store=group_chat_store,
         summarizer=_summarize_memory if llm_client is not None else None,
         assistant_summary_threshold_chars=cfg.memory.assistant_summary_threshold_chars,
         observability=observability,
@@ -254,6 +257,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await db.init_db()
+        await group_chat.load_persisted_settings()
         await bus.start_adapters()
         if qq_adapter is not None and cfg.adapters.qq_official.mode == "ws":
             qq_adapter.start_ws_gateway(bus)

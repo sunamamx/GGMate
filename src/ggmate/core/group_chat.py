@@ -11,13 +11,16 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from ggmate.agent.memory import SummaryCallback, format_media_index_text
 from ggmate.config import ProactiveChatConfig
 from ggmate.core.events import ChatType, MessageEvent, ToolContext
 from ggmate.core.observability import ObservabilityManager
 from ggmate.core.plugin_sdk import BasePlugin, command
+
+if TYPE_CHECKING:
+    from ggmate.core.storage import GroupChatSettingStore
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +147,7 @@ class GroupChatManager:
         redis_url: str = "",
         ttl_seconds: int = 43200,
         redis_client: Any = None,
+        setting_store: GroupChatSettingStore | None = None,
         summarizer: SummaryCallback | None = None,
         assistant_summary_threshold_chars: int = 600,
         observability: ObservabilityManager | None = None,
@@ -152,6 +156,7 @@ class GroupChatManager:
         self._clock = clock
         self._rng = rng
         self.ttl_seconds = max(60, int(ttl_seconds))
+        self._setting_store = setting_store
         self.summarizer = summarizer
         self.assistant_summary_threshold_chars = max(0, int(assistant_summary_threshold_chars))
         self.observability = observability or ObservabilityManager()
@@ -443,6 +448,40 @@ class GroupChatManager:
             session.state = "idle"
             session.state_until = 0.0
 
+    async def load_persisted_settings(self) -> int:
+        """Load persisted per-group #chat on/off overrides from the database on startup."""
+        if self._setting_store is None:
+            return 0
+        try:
+            overrides = await self._setting_store.load_all()
+        except Exception as exc:
+            logger.warning("Failed to load persisted group chat settings (%s).", exc)
+            return 0
+        for (platform, channel_id), enabled in overrides.items():
+            self.set_group_enabled(platform, channel_id, enabled)
+        if overrides:
+            logger.info("Loaded %d persisted group proactive chat override(s)", len(overrides))
+        return len(overrides)
+
+    async def set_group_enabled_persisted(
+        self, platform: str, channel_id: str, enabled: bool
+    ) -> bool:
+        """Update in-memory toggle and persist it to DB if a setting_store is configured."""
+        self.set_group_enabled(platform, channel_id, enabled)
+        if self._setting_store is None:
+            return True
+        try:
+            await self._setting_store.set_enabled(platform, channel_id, enabled)
+            return True
+        except Exception as exc:
+            logger.warning(
+                "Failed to persist group chat setting for %s:%s (%s).",
+                platform,
+                channel_id,
+                exc,
+            )
+            return False
+
     def matches_blocked_keyword(self, text: str) -> str | None:
         if not text or not self._blocked_keywords:
             return None
@@ -680,16 +719,19 @@ class GroupChatPlugin(BasePlugin):
         channel_id = event.channel_id
 
         if sub == "on":
-            self.manager.set_group_enabled(platform, channel_id, True)
+            persisted = await self.manager.set_group_enabled_persisted(platform, channel_id, True)
             st = self.manager.get_status(platform, channel_id)
+            suffix = "" if persisted else "\n（注意：写入数据库失败，仅本次运行生效，重启后可能重置。）"
             return (
                 f"已开启本群主动闲聊（概率 {int(float(st['trigger_probability']) * 100)}%，"
                 f"自由聊 {st['active_duration_seconds']}s / 冷却 {st['cooldown_min_seconds']}~{st['cooldown_max_seconds']}s）。"
+                f"{suffix}"
             )
 
         if sub == "off":
-            self.manager.set_group_enabled(platform, channel_id, False)
-            return "已关闭本群主动闲聊（仍可通过 @机器人 或 #指令 正常触发）。"
+            persisted = await self.manager.set_group_enabled_persisted(platform, channel_id, False)
+            suffix = "" if persisted else "\n（注意：写入数据库失败，仅本次运行生效，重启后可能重置。）"
+            return f"已关闭本群主动闲聊（仍可通过 @机器人 或 #指令 正常触发）。{suffix}"
 
         if sub == "status":
             st = self.manager.get_status(platform, channel_id)

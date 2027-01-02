@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **115 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、OneBot 群聊 `@` 提及保留与群友昵称缓存/API 还原、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆/反推销与工具二分准则/CQ 码防泄漏与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **117 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、OneBot 群聊 `@` 提及保留与群友昵称缓存/API 还原、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆/反推销与工具二分准则/CQ 码防泄漏与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -154,6 +154,10 @@
   - **问题根因**：`OneBotV11Adapter.parse_event` 拼接 `clean_text` 时仅保留 `seg.type == "text"`，所有 `at` 段均被丢弃，导致 LLM 看不到消息中 `@其他群友` 的对象（例如 `@bot 记住这个人是大粪池@张志源` 被裁剪为 `记住这个人是大粪池`，bot 误认发言者本人）。
   - **修复（`src/ggmate/adapters/onebot_v11.py`）**：解析 `at` 段保留可选 `name`；新增 `_build_clean_text` 过滤 `@bot` 自身但保留 `@其他群友`（`@群名片/昵称`）与 `@全体成员`；新增 2000 条上限的 `(group_id, user_id) -> 昵称` 内存缓存；新增 `resolve_event_mentions` / `_call_api`（同时支持 HTTP API 与 Reverse WS `echo` 回包），缓存未命中时并发调用 `get_group_member_info`（2s 超时、单条上限 5 人）补查昵称，失败自动兜底 `@QQ号`；客观审查补修 Reverse WS 重连竞态下 `finally` 误取消新连接 `_pending_echoes` 的问题与多提及并发补查。
   - **验证**：在 `tests/test_adapters_part4.py` 新增 3 条用例覆盖缓存/`name`/`@all`/兜底、HTTP API 补查缓存复用与 Reverse WS `echo` 补查，全量 `pytest` **115 passed**、`ruff` 0 告警。
+- **群聊主动闲聊开关 `#chat on/off` 数据库持久化（2027-01-02）**：
+  - **问题根因**：`GroupChatManager.set_group_enabled()` 仅将 `enabled_override` 存在内存会话中，服务重启后清空并回退到 `config.yaml` 默认值（`proactive_chat.enabled: false`），导致重启后 `#chat on` 自动失效、且 `@` 唤醒无法激活 5 分钟自由聊窗口。
+  - **修复**：在 `src/ggmate/core/storage.py` 新增 `GroupChatSetting` 表（`group_chat_settings`，联合唯一键 `(platform, channel_id)`，随 `Base.metadata.create_all` 自动建表，兼容 SQLite/PostgreSQL）与 `GroupChatSettingStore`；`GroupChatManager`（`src/ggmate/core/group_chat.py`）新增可选 `setting_store`、`load_persisted_settings()` 与 `set_group_enabled_persisted()`，`GroupChatPlugin` 写库失败时明确提示仅本次运行生效；`src/ggmate/main.py` 在 `lifespan` 中 `await db.init_db()` 之后、`start_adapters()` 之前加载已持久化的群开关。
+  - **验证与客观审查**：在 `tests/test_group_chat.py` 新增 2 条回归测试（`#chat on/off` 跨重启恢复并验证重启后 `@` 激活自由聊窗口、写库异常提示不崩溃），全量 `pytest` **117 passed**、`ruff` 0 告警；复核跨库建表、启动时序与异常降级，无阻塞性缺陷。
 
 ---
 

@@ -140,6 +140,26 @@ class PlayerPanelCache(Base):
     )
 
 
+class GroupChatSetting(Base):
+    """Persistent per-group proactive chat toggle overrides (#chat on / #chat off)."""
+
+    __tablename__ = "group_chat_settings"
+    __table_args__ = (
+        UniqueConstraint("platform", "channel_id", name="uq_group_chat_platform_channel"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    channel_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    proactive_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
 class AccountBinding(Base):
     """Maps (platform, user_id, game) -> bound UID, region, and Fernet-encrypted cookies."""
 
@@ -798,3 +818,36 @@ class PanelCacheStore:
                 "characters": list(char_map.values()),
                 "updated_ids": [],
             }
+
+
+class GroupChatSettingStore:
+    """Persist per-group proactive chat overrides (#chat on / #chat off) across restarts."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def load_all(self) -> dict[tuple[str, str], bool]:
+        async with self._db.session_factory() as session:
+            rows = (await session.execute(select(GroupChatSetting))).scalars().all()
+            return {(row.platform, row.channel_id): bool(row.proactive_enabled) for row in rows}
+
+    async def set_enabled(self, platform: str, channel_id: str, enabled: bool) -> None:
+        now = datetime.now(UTC)
+        async with self._db.session_factory() as session:
+            stmt = select(GroupChatSetting).where(
+                GroupChatSetting.platform == platform,
+                GroupChatSetting.channel_id == channel_id,
+            )
+            row = (await session.execute(stmt)).scalar_one_or_none()
+            if row is None:
+                row = GroupChatSetting(
+                    platform=platform,
+                    channel_id=channel_id,
+                    proactive_enabled=bool(enabled),
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.proactive_enabled = bool(enabled)
+                row.updated_at = now
+            await session.commit()

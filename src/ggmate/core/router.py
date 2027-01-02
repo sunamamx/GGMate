@@ -104,7 +104,11 @@ class HybridRouter:
                         f"For your security, '#{cmd.name}' can only be used in a private chat.",
                     )
 
-                args_text = (match.group(1) or "").strip()
+                args_text = match.group(1)
+                if args_text is None:
+                    # Suffix-style match (e.g. '#火神面板'): combine named groups.
+                    args_text = " ".join(v for v in match.groupdict().values() if v)
+                args_text = (args_text or "").strip()
                 assert cmd.handler is not None
 
                 if obs.config.trace_commands:

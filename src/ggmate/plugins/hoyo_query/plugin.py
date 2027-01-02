@@ -805,6 +805,7 @@ class HoyoQueryPlugin(BasePlugin):
     @command(
         "uid",
         aliases=("panel", "面板", "角色面板", "面板列表"),
+        suffix=("面板", "角色面板"),
         help="查询原神/星铁角色面板图: #面板 [UID|角色名] [genshin|hsr]",
     )
     async def cmd_uid(
@@ -1009,10 +1010,12 @@ class HoyoQueryPlugin(BasePlugin):
             result["_outbound_images"] = [
                 {"base64_data": b64_png, "mime_type": "image/png"}
             ]
+            result["image_only_default"] = True
             result["render_note"] = (
                 "A high-readability panel card image has already been attached to this reply. "
                 "Do NOT output a Markdown table or text summary; output `[SKIP]` so only the image is sent "
-                "(only add brief text if the user explicitly asked for build analysis, advice, or comparison)."
+                "(only add brief text if the user explicitly asked for build analysis, advice, or comparison, "
+                "and ground any build advice in kb_search/web_search first)."
             )
             if matched_char is not None:
                 result["focused_character"] = matched_char["name"]

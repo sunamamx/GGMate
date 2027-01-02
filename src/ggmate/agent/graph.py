@@ -40,8 +40,12 @@ DEFAULT_SYSTEM_PROMPT = (
     "queries — immediately use web_search (if available) or answer concisely/admit "
     "uncertainty. For obvious community memes, player nicknames/slang, or latest live news, "
     "you may call web_search directly (or in parallel with kb_search on the first turn). "
-    "When query_player_panel returns with an attached panel card image, give 2-4 "
-    "concise, insightful sentences highlighting strengths or upgrade priorities. "
+    "When query_player_panel returns with an attached panel card image: if the user "
+    "only asked to view the panel, output `[SKIP]` so only the image is sent. Only "
+    "write build/team/stat analysis when the user explicitly asks for advice or "
+    "comparison, and always call kb_search (or web_search if kb_search misses) first "
+    "to ground character elements, reactions, and team compositions — never invent "
+    "them from memory. "
     "Format all replies for plain-text chat bubbles (QQ/WeChat do NOT render Markdown): "
     "never use Markdown syntax such as **bold**, *italic*, # headings, | tables |, or "
     "``` code fences; use 【标题】 for section titles, 「」 for emphasis if needed, "
@@ -49,6 +53,8 @@ DEFAULT_SYSTEM_PROMPT = (
     "invent damage numbers, character names, or user cookies. Reply in the same language "
     "the user uses."
 )
+
+GROUNDING_TOOL_NAMES = frozenset({"kb_search", "web_search"})
 
 FALLBACK_ERROR_REPLY = "抱歉，刚才处理请求时遇到了一点临时问题，请稍后再试一次。"
 
@@ -73,6 +79,7 @@ class AgentState(TypedDict):
     pending_tool_calls: list[ToolCallRequest]
     steps: int
     outbound_images: list[MediaSegment]
+    panel_image_only: bool
     final_reply: str
     error: str | None
 
@@ -113,6 +120,17 @@ def _serialize_tool_result(result: Any) -> str:
 def _is_skip_reply(text: str) -> bool:
     stripped = text.strip().upper()
     return stripped == "SKIP" or stripped.startswith("[SKIP]")
+
+
+def _guard_panel_text(state: AgentState, reply_text: str) -> tuple[str, bool]:
+    """Drop ungrounded panel commentary: keep the reply image-only unless grounded."""
+    grounded = any(
+        m.get("role") == "tool" and m.get("name") in GROUNDING_TOOL_NAMES
+        for m in state["messages"]
+    )
+    if state.get("panel_image_only") and not _is_skip_reply(reply_text) and not grounded:
+        return "[SKIP]", True
+    return reply_text, False
 
 
 class AutonomousAgent:
@@ -293,6 +311,13 @@ class AutonomousAgent:
 
             if response.tool_calls:
                 hit_max_steps = state["steps"] >= self.max_steps
+                fallback_text = ""
+                suppressed_max = False
+                if hit_max_steps:
+                    fallback_text = (response.content or "").strip() or MAX_STEPS_FALLBACK_REPLY
+                    if not _is_skip_reply(fallback_text):
+                        fallback_text = markdown_to_plain_text(fallback_text)
+                    fallback_text, suppressed_max = _guard_panel_text(state, fallback_text)
                 gen_obs.update(
                     model=resolved_model,
                     usage_details=usage_details,
@@ -303,7 +328,10 @@ class AutonomousAgent:
                             for tc in response.tool_calls
                         ],
                     },
-                    metadata={"hit_max_steps": hit_max_steps},
+                    metadata={
+                        "hit_max_steps": hit_max_steps,
+                        "suppressed_ungrounded_panel_text": suppressed_max,
+                    },
                 )
                 if hit_max_steps:
                     logger.warning(
@@ -311,9 +339,6 @@ class AutonomousAgent:
                         self.max_steps,
                         state["ctx"].user_id,
                     )
-                    fallback_text = (response.content or "").strip() or MAX_STEPS_FALLBACK_REPLY
-                    if not _is_skip_reply(fallback_text):
-                        fallback_text = markdown_to_plain_text(fallback_text)
                     return {
                         "pending_tool_calls": [],
                         "final_reply": fallback_text,
@@ -341,11 +366,15 @@ class AutonomousAgent:
 
             raw_reply = (response.content or "").strip()
             reply_text = raw_reply if _is_skip_reply(raw_reply) else markdown_to_plain_text(raw_reply)
+            reply_text, suppressed_ungrounded = _guard_panel_text(state, reply_text)
             gen_obs.update(
                 model=resolved_model,
                 usage_details=usage_details,
                 output={"content": reply_text},
-                metadata={"is_skip": _is_skip_reply(reply_text)},
+                metadata={
+                    "is_skip": _is_skip_reply(reply_text),
+                    "suppressed_ungrounded_panel_text": suppressed_ungrounded,
+                },
             )
             return {
                 "pending_tool_calls": [],
@@ -362,6 +391,7 @@ class AutonomousAgent:
         ctx = state["ctx"]
         new_messages = list(state["messages"])
         outbound_images = list(state.get("outbound_images") or [])
+        panel_image_only = bool(state.get("panel_image_only"))
         prior_kb_calls = sum(
             1
             for m in state["messages"]
@@ -388,6 +418,8 @@ class AutonomousAgent:
                             )
                     if isinstance(result, dict) and "_outbound_images" in result:
                         sanitized = dict(result)
+                        if sanitized.get("image_only_default"):
+                            panel_image_only = True
                         raw_images = sanitized.pop("_outbound_images", None) or []
                         for item in raw_images:
                             if isinstance(item, MediaSegment):
@@ -433,6 +465,7 @@ class AutonomousAgent:
             "pending_tool_calls": [],
             "steps": state["steps"] + 1,
             "outbound_images": outbound_images,
+            "panel_image_only": panel_image_only,
         }
 
     async def _node_save_memory(self, state: AgentState) -> dict[str, Any]:
@@ -532,6 +565,7 @@ class AutonomousAgent:
             "pending_tool_calls": [],
             "steps": 0,
             "outbound_images": [],
+            "panel_image_only": False,
             "final_reply": "",
             "error": None,
         }

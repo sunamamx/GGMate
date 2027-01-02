@@ -51,11 +51,16 @@ def command(
     pattern: str,
     *,
     aliases: tuple[str, ...] | list[str] = (),
+    suffix: tuple[str, ...] | list[str] = (),
     owner_only: bool = False,
     private_only: bool = False,
     help: str = "",
 ) -> Callable[[CommandHandler], CommandHandler]:
-    """Register a fast-path command handler on a BasePlugin method."""
+    """Register a fast-path command handler on a BasePlugin method.
+
+    `suffix` enables natural CJK trailing forms such as '#火神面板' for the
+    '面板' command, where the character name precedes the command word.
+    """
     alias_tuple = tuple(aliases)
     # Sort longer names first so e.g. '面板列表' matches before '面板'
     all_names = sorted([pattern, *alias_tuple], key=len, reverse=True)
@@ -68,7 +73,18 @@ def command(
         branches.append(rf"(?:{'|'.join(cjk_names)})\s*")
     if ascii_names:
         branches.append(rf"(?:{'|'.join(ascii_names)})(?:\s+|(?=\d)|$)")
-    compiled = re.compile(rf"^(?:{'|'.join(branches)})(.*)$", re.IGNORECASE | re.DOTALL)
+    alternatives: list[str] = []
+    if branches:
+        alternatives.append(rf"(?:{'|'.join(branches)})(.*)")
+    suffix_tuple = tuple(dict.fromkeys(suffix))
+    if suffix_tuple:
+        suffix_alt = "|".join(
+            re.escape(s) for s in sorted(suffix_tuple, key=len, reverse=True)
+        )
+        alternatives.append(
+            rf"(?P<target>[^\s#]{{1,20}}?)\s*(?:{suffix_alt})(?:\s+(?P<rest>.*))?"
+        )
+    compiled = re.compile(rf"^(?:{'|'.join(alternatives)})$", re.IGNORECASE | re.DOTALL)
 
     def decorator(fn: CommandHandler) -> CommandHandler:
         fn._ggmate_command = CommandSpec(  # type: ignore[attr-defined]

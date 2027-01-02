@@ -369,7 +369,7 @@ _RAW_GENSHIN_META: dict[str, tuple[str, str, str, str, int, str, tuple[str, ...]
     "10000029": ("可莉", "Pyro", "UI_AvatarIcon_Klee", "蒙德", 1, "07-27", ("klee",)),
     "10000030": ("钟离", "Geo", "UI_AvatarIcon_Zhongli", "璃月", 3, "12-31", ("岩王帝君", "岩神", "摩拉克斯", "zhongli")),
     "10000031": ("菲谢尔", "Electro", "UI_AvatarIcon_Fischl", "蒙德", 3, "05-27", ("皇女", "小艾咪", "fischl")),
-    "10000032": ("班尼特", "Pyro", "UI_AvatarIcon_Bennett", "蒙德", 2, "02-29", ("点赞哥", "火神", "bennett")),
+    "10000032": ("班尼特", "Pyro", "UI_AvatarIcon_Bennett", "蒙德", 2, "02-29", ("点赞哥", "bennett")),
     "10000033": ("达达利亚", "Hydro", "UI_AvatarIcon_Tartaglia", "璃月", 1, "07-20", ("公子", "鸭鸭", "childe")),
     "10000034": ("诺艾尔", "Geo", "UI_AvatarIcon_Noel", "蒙德", 2, "03-21", ("女仆", "noelle")),
     "10000035": ("七七", "Cryo", "UI_AvatarIcon_Qiqi", "璃月", 1, "03-03", ("qiqi",)),

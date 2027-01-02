@@ -525,6 +525,216 @@ async def test_dynamic_tool_discovery_and_multimodal_preprocessor(
     assert "Golden Troupe 4pc" in out.text
 
 
+async def test_panel_image_only_guard_drops_ungrounded_text(
+    db_and_store: tuple[Database, AccountStore],
+) -> None:
+    db, store = db_and_store
+    memory = MemoryManager(
+        short_term=ShortTermMemory(window_size=12),
+        long_term=LongTermMemory(db=db, account_store=store),
+    )
+    registry = PluginRegistry()
+
+    class PanelInput(BaseModel):
+        character: str = ""
+
+    async def panel_handler(args: PanelInput, ctx: ToolContext) -> dict[str, Any]:
+        return {
+            "focused_character": args.character,
+            "_outbound_images": [{"base64_data": "ZmFrZS1wbmc=", "mime_type": "image/png"}],
+            "image_only_default": True,
+            "render_note": "output [SKIP] so only the image is sent",
+        }
+
+    registry.register_tool(
+        ToolSpec(
+            name="query_player_panel",
+            description="Query player panel",
+            args_schema=PanelInput,
+            handler=panel_handler,
+            plugin_name="hoyo_query",
+        )
+    )
+
+    def ungrounded_responder(
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        call_idx: int,
+    ) -> LLMResponse:
+        if messages[-1]["role"] == "tool":
+            return LLMResponse(content="玛薇卡本身是火+雷双元素，配雷主做熔火增幅。")
+        return LLMResponse(
+            tool_calls=[
+                ToolCallRequest(
+                    id="tc_panel",
+                    name="query_player_panel",
+                    arguments={"character": "火神"},
+                )
+            ]
+        )
+
+    llm = ScriptedLLMClient(ungrounded_responder)
+    agent = AutonomousAgent(llm=llm, registry=registry, memory=memory)
+    out = await agent.handle(_make_event("# 火神面板"), _make_ctx())
+    assert out is not None
+    assert out.text == ""
+    assert [s.type for s in out.segments] == ["image"]
+    # System prompt must instruct image-only by default and grounding before advice.
+    prompt = llm.calls[0]["messages"][0]["content"]
+    assert "only the image is sent" in prompt
+    assert "never invent" in prompt
+    # Hallucinated ungrounded analysis must never enter short-term memory.
+    history, _ = await memory.load_context(
+        platform=Platform.MOCK_CLI.value,
+        chat_type=ChatType.PRIVATE.value,
+        channel_id="c100",
+        user_id="u100",
+    )
+    assert all("火+雷" not in str(msg) for msg in history)
+
+
+async def test_panel_image_with_grounded_kb_search_keeps_text(
+    db_and_store: tuple[Database, AccountStore],
+) -> None:
+    db, store = db_and_store
+    memory = MemoryManager(
+        short_term=ShortTermMemory(window_size=12),
+        long_term=LongTermMemory(db=db, account_store=store),
+    )
+    registry = PluginRegistry()
+
+    class PanelInput(BaseModel):
+        character: str = ""
+
+    class KBInput(BaseModel):
+        query: str = ""
+
+    async def panel_handler(args: PanelInput, ctx: ToolContext) -> dict[str, Any]:
+        return {
+            "focused_character": args.character,
+            "_outbound_images": [{"base64_data": "ZmFrZS1wbmc=", "mime_type": "image/png"}],
+            "image_only_default": True,
+            "render_note": "output [SKIP] so only the image is sent",
+        }
+
+    async def kb_handler(args: KBInput, ctx: ToolContext) -> dict[str, Any]:
+        return {"matches": [{"title": "玛薇卡", "content": "纯火直伤，融化配双冰"}]}
+
+    registry.register_tool(
+        ToolSpec(
+            name="query_player_panel",
+            description="Query player panel",
+            args_schema=PanelInput,
+            handler=panel_handler,
+            plugin_name="hoyo_query",
+        )
+    )
+    registry.register_tool(
+        ToolSpec(
+            name="kb_search",
+            description="Search knowledge base",
+            args_schema=KBInput,
+            handler=kb_handler,
+            plugin_name="rag",
+        )
+    )
+
+    def grounded_responder(
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        call_idx: int,
+    ) -> LLMResponse:
+        tool_names = [m.get("name") for m in messages if m.get("role") == "tool"]
+        if "query_player_panel" not in tool_names:
+            return LLMResponse(
+                tool_calls=[
+                    ToolCallRequest(
+                        id="tc_panel",
+                        name="query_player_panel",
+                        arguments={"character": "火神"},
+                    )
+                ]
+            )
+        if "kb_search" not in tool_names:
+            return LLMResponse(
+                tool_calls=[
+                    ToolCallRequest(
+                        id="tc_kb",
+                        name="kb_search",
+                        arguments={"query": "玛薇卡 配队"},
+                    )
+                ]
+            )
+        return LLMResponse(content="根据知识库：玛薇卡纯火直伤，融化队配双冰。")
+
+    agent = AutonomousAgent(
+        llm=ScriptedLLMClient(grounded_responder), registry=registry, memory=memory
+    )
+    out = await agent.handle(_make_event("火神面板怎么配队"), _make_ctx())
+    assert out is not None
+    assert "玛薇卡纯火直伤" in out.text
+    assert any(s.type == "image" for s in out.segments)
+
+
+async def test_panel_image_only_guard_applies_at_max_steps(
+    db_and_store: tuple[Database, AccountStore],
+) -> None:
+    db, store = db_and_store
+    memory = MemoryManager(
+        short_term=ShortTermMemory(window_size=12),
+        long_term=LongTermMemory(db=db, account_store=store),
+    )
+    registry = PluginRegistry()
+
+    class PanelInput(BaseModel):
+        character: str = ""
+
+    async def panel_handler(args: PanelInput, ctx: ToolContext) -> dict[str, Any]:
+        return {
+            "focused_character": args.character,
+            "_outbound_images": [{"base64_data": "ZmFrZS1wbmc=", "mime_type": "image/png"}],
+            "image_only_default": True,
+            "render_note": "output [SKIP] so only the image is sent",
+        }
+
+    registry.register_tool(
+        ToolSpec(
+            name="query_player_panel",
+            description="Query player panel",
+            args_schema=PanelInput,
+            handler=panel_handler,
+            plugin_name="hoyo_query",
+        )
+    )
+
+    def stuck_responder(
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        call_idx: int,
+    ) -> LLMResponse:
+        return LLMResponse(
+            content="玛薇卡靠雷主触发熔火增幅。",
+            tool_calls=[
+                ToolCallRequest(
+                    id=f"tc_{call_idx}",
+                    name="query_player_panel",
+                    arguments={"character": "火神"},
+                )
+            ],
+        )
+
+    agent = AutonomousAgent(
+        llm=ScriptedLLMClient(stuck_responder),
+        registry=registry,
+        memory=memory,
+        max_steps=1,
+    )
+    out = await agent.handle(_make_event("火神面板"), _make_ctx())
+    assert out is not None
+    assert out.text == ""
+    assert [s.type for s in out.segments] == ["image"]
+
+
 @pytest.mark.asyncio
 async def test_openai_client_uses_max_completion_tokens_and_top_p() -> None:
     from types import SimpleNamespace

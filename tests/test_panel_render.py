@@ -430,6 +430,7 @@ async def test_plugin_commands_and_tool_attach_outbound_images(tmp_path: Path) -
         )
         assert "_outbound_images" in tool_res
         assert len(tool_res["_outbound_images"]) == 1
+        assert tool_res["image_only_default"] is True
         assert "Do NOT output a Markdown table" in tool_res["render_note"]
         assert tool_res["focused_character"] == "雷电将军"
 
@@ -685,9 +686,12 @@ async def test_cookieless_bind_uid_and_panel_resolution(tmp_path: Path) -> None:
             uid, SAMPLE_ENKA_PAYLOAD
         )
 
+    seen_char_queries: list[str] = []
+
     async def _fake_render_panel(
         panel: dict, character_query: str = ""
     ) -> tuple[str | None, dict | None]:
+        seen_char_queries.append(character_query)
         return "ZmFrZS1wbmc=", None
 
     plugin.fetch_panel = _fake_fetch_panel  # type: ignore[method-assign]
@@ -768,6 +772,69 @@ async def test_cookieless_bind_uid_and_panel_resolution(tmp_path: Path) -> None:
         # 5. Invalid input returns usage help
         bad_reply = await plugin.cmd_bind_uid(ev, "not_a_uid", ctx)
         assert "用法：#绑定 <UID>" in bad_reply
+
+        # 6. Suffix form '#火神面板' hits the fast path (image-only, no AI fallback)
+        from ggmate.config import GuardConfig, RouterConfig
+        from ggmate.core.guard import Guard
+        from ggmate.core.router import HybridRouter
+
+        panel_spec = next(c for c in registry.commands if c.name == "uid")
+        m_panel = panel_spec.pattern.match("火神面板")
+        assert m_panel is not None
+        assert m_panel.group(1) is None
+        assert m_panel.groupdict().get("target") == "火神"
+        # Suffix form with explicit UID and spaced variant
+        m_panel_uid = panel_spec.pattern.match("火神面板 104724563")
+        assert m_panel_uid is not None and m_panel_uid.group(1) is None
+        assert m_panel_uid.groupdict() == {"target": "火神", "rest": "104724563"}
+        m_panel_spaced = panel_spec.pattern.match("火神 角色面板")
+        assert m_panel_spaced is not None and m_panel_spaced.groupdict()["target"] == "火神"
+        # Legacy prefix forms must stay on the unnamed group(1) branch
+        for legacy in ("面板", "角色面板", "面板列表", "面板 火神", "面板 104724563 hsr"):
+            m_legacy = panel_spec.pattern.match(legacy)
+            assert m_legacy is not None, legacy
+            assert m_legacy.group(1) is not None, legacy
+        # Alias '火神' must resolve to 玛薇卡 (not 班尼特's meme alias)
+        assert plugin._get_meta_store().resolve_character_name("火神").name == "玛薇卡"
+
+        async def _fail_ai(event: MessageEvent, ctx: ToolContext) -> OutboundMessage:
+            raise AssertionError("panel suffix command must not fall through to AI")
+
+        router = HybridRouter(
+            RouterConfig(),
+            registry,
+            Guard(GuardConfig()),
+            ai_fallback_handler=_fail_ai,
+        )
+        suffix_ev = MessageEvent(
+            platform=Platform.ONEBOT_V11,
+            bot_id="bot1",
+            chat_type=ChatType.GROUP,
+            channel_id="group_100",
+            user_id="user_42",
+            raw_text="#火神面板",
+        )
+        out_suffix = await router.route(suffix_ev)
+        assert isinstance(out_suffix, OutboundMessage)
+        assert out_suffix.text == ""
+        assert len(out_suffix.segments) == 1
+        assert out_suffix.segments[0].type == "image"
+        assert seen_char_queries[-1] == "火神"
+
+        suffix_uid_ev = MessageEvent(
+            platform=Platform.ONEBOT_V11,
+            bot_id="bot1",
+            chat_type=ChatType.GROUP,
+            channel_id="group_100",
+            user_id="user_42",
+            raw_text="#火神面板 104724563",
+        )
+        out_suffix_uid = await router.route(suffix_uid_ev)
+        assert isinstance(out_suffix_uid, OutboundMessage)
+        assert out_suffix_uid.text == ""
+        assert len(out_suffix_uid.segments) == 1
+        assert out_suffix_uid.segments[0].type == "image"
+        assert seen_char_queries[-1] == "火神"
     finally:
         await db.close()
 

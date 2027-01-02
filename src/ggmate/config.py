@@ -91,11 +91,32 @@ class WeChatAdapterConfig(BaseModel):
     api_token: str = ""
 
 
+class WeChatPadProAdapterConfig(BaseModel):
+    enabled: bool = False
+    mode: Literal["ws", "webhook"] = "ws"
+    api_base_url: str = "http://127.0.0.1:1239"
+    ws_url: str = ""
+    webhook_path: str = "/webhook/wechat-padpro"
+    webhook_secret: str = ""
+    auth_key: str = ""
+    admin_key: str = ""
+    self_wxid: str = ""
+    self_nickname: str = ""
+    max_message_age_seconds: int = Field(default=120, ge=0)
+    min_send_interval_seconds: float = Field(default=1.5, ge=0.0)
+    max_send_interval_seconds: float = Field(default=3.0, ge=0.0)
+    max_text_chunk_chars: int = Field(default=1800, ge=200)
+    reconnect_initial_seconds: float = Field(default=2.0, ge=0.5)
+    reconnect_max_seconds: float = Field(default=60.0, ge=1.0)
+    download_inbound_images: bool = True
+
+
 class AdaptersConfig(BaseModel):
     mock_cli: MockCLIAdapterConfig = Field(default_factory=MockCLIAdapterConfig)
     onebot_v11: OneBotAdapterConfig = Field(default_factory=OneBotAdapterConfig)
     qq_official: QQOfficialAdapterConfig = Field(default_factory=QQOfficialAdapterConfig)
     wechat_keaimao: WeChatAdapterConfig = Field(default_factory=WeChatAdapterConfig)
+    wechat_padpro: WeChatPadProAdapterConfig = Field(default_factory=WeChatPadProAdapterConfig)
 
 
 class LLMConfig(BaseModel):
@@ -306,6 +327,18 @@ def load_settings(
         settings.adapters.qq_official.client_secret = qq_secret
     if wc_token := os.environ.get("WECHAT_API_TOKEN"):
         settings.adapters.wechat_keaimao.api_token = wc_token
+    if wpp_auth := os.environ.get("WECHAT_PADPRO_AUTH_KEY"):
+        settings.adapters.wechat_padpro.auth_key = wpp_auth
+    if wpp_admin := os.environ.get("WECHAT_PADPRO_ADMIN_KEY"):
+        settings.adapters.wechat_padpro.admin_key = wpp_admin
+    if wpp_secret := os.environ.get("WECHAT_PADPRO_WEBHOOK_SECRET"):
+        settings.adapters.wechat_padpro.webhook_secret = wpp_secret
+    if wpp_api := os.environ.get("WECHAT_PADPRO_API_BASE_URL"):
+        settings.adapters.wechat_padpro.api_base_url = wpp_api
+    if wpp_wxid := os.environ.get("WECHAT_PADPRO_SELF_WXID"):
+        settings.adapters.wechat_padpro.self_wxid = wpp_wxid
+    if wpp_nick := os.environ.get("WECHAT_PADPRO_SELF_NICKNAME"):
+        settings.adapters.wechat_padpro.self_nickname = wpp_nick
     if milvus_uri := os.environ.get("MILVUS_URI"):
         settings.rag.milvus_uri = milvus_uri
     if milvus_token := os.environ.get("MILVUS_TOKEN"):

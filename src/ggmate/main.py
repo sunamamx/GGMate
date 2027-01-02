@@ -15,6 +15,7 @@ from ggmate.adapters.mock_cli import MockCLIAdapter, build_mock_router
 from ggmate.adapters.onebot_v11 import OneBotV11Adapter
 from ggmate.adapters.qq_official import QQOfficialAdapter
 from ggmate.adapters.wechat_keaimao import WeChatKeAiMaoAdapter
+from ggmate.adapters.wechat_padpro import WeChatPadProAdapter
 from ggmate.agent.graph import AutonomousAgent
 from ggmate.agent.llm import OpenAICompatibleLLMClient
 from ggmate.agent.memory import LongTermMemory, MemoryManager, ShortTermMemory, UserProfile  # noqa: F401
@@ -211,6 +212,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         wechat_adapter = WeChatKeAiMaoAdapter(cfg.adapters.wechat_keaimao)
         bus.register_adapter(wechat_adapter)
 
+    wechat_padpro_adapter: WeChatPadProAdapter | None = None
+    if cfg.adapters.wechat_padpro.enabled:
+        wechat_padpro_adapter = WeChatPadProAdapter(cfg.adapters.wechat_padpro)
+        bus.register_adapter(wechat_padpro_adapter)
+
     # Unattended scheduler & /remind / set_reminder plugin
     async def _summarize_news(title: str, body: str) -> str:
         assert llm_client is not None
@@ -261,6 +267,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await bus.start_adapters()
         if qq_adapter is not None and cfg.adapters.qq_official.mode == "ws":
             qq_adapter.start_ws_gateway(bus)
+        if wechat_padpro_adapter is not None and cfg.adapters.wechat_padpro.mode == "ws":
+            wechat_padpro_adapter.start_ws_listener(bus)
         if cfg.scheduler.enabled:
             await scheduler_engine.start()
         logger.info("%s v%s started", cfg.app.name, __version__)
@@ -303,6 +311,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.onebot_adapter = onebot_adapter
     app.state.qq_adapter = qq_adapter
     app.state.wechat_adapter = wechat_adapter
+    app.state.wechat_padpro_adapter = wechat_padpro_adapter
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -324,6 +333,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(qq_adapter.build_router(bus))
     if wechat_adapter is not None:
         app.include_router(wechat_adapter.build_router(bus))
+    if wechat_padpro_adapter is not None:
+        app.include_router(wechat_padpro_adapter.build_router(bus))
     if cfg.push_api.enabled:
         app.include_router(build_push_router(bus, cfg.push_api.token))
 

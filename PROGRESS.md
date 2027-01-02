@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **117 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、OneBot 群聊 `@` 提及保留与群友昵称缓存/API 还原、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆/反推销与工具二分准则/CQ 码防泄漏与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **125 passed, 0 failed**（含个人微信 WeChatPadPro iPad 协议适配器 WS/Webhook/私聊/群聊/`@` 与引用回复解析/去重/过期过滤/图片降级与群成员缓存、独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、OneBot 群聊 `@` 提及保留与群友昵称缓存/API 还原、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆/反推销与工具二分契约/CQ 码防泄漏与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -158,6 +158,11 @@
   - **问题根因**：`GroupChatManager.set_group_enabled()` 仅将 `enabled_override` 存在内存会话中，服务重启后清空并回退到 `config.yaml` 默认值（`proactive_chat.enabled: false`），导致重启后 `#chat on` 自动失效、且 `@` 唤醒无法激活 5 分钟自由聊窗口。
   - **修复**：在 `src/ggmate/core/storage.py` 新增 `GroupChatSetting` 表（`group_chat_settings`，联合唯一键 `(platform, channel_id)`，随 `Base.metadata.create_all` 自动建表，兼容 SQLite/PostgreSQL）与 `GroupChatSettingStore`；`GroupChatManager`（`src/ggmate/core/group_chat.py`）新增可选 `setting_store`、`load_persisted_settings()` 与 `set_group_enabled_persisted()`，`GroupChatPlugin` 写库失败时明确提示仅本次运行生效；`src/ggmate/main.py` 在 `lifespan` 中 `await db.init_db()` 之后、`start_adapters()` 之前加载已持久化的群开关。
   - **验证与客观审查**：在 `tests/test_group_chat.py` 新增 2 条回归测试（`#chat on/off` 跨重启恢复并验证重启后 `@` 激活自由聊窗口、写库异常提示不崩溃），全量 `pytest` **117 passed**、`ruff` 0 告警；复核跨库建表、启动时序与异常降级，无阻塞性缺陷。
+- **个人微信（WeChatPadPro iPad 协议）接入与隔离部署（2027-01-02）**：
+  - **协议端隔离部署**：新增 `deploy/wechat-padpro/{docker-compose.yml,.env.example}`，在 `zzh:/opt/ggmate/deploy/wechat-padpro` 部署 `ggmate-wechatpadpro` + 独立内网 `ggmate-wechat-mysql` / `ggmate-wechat-redis`（零端口冲突，API/WS 仅监听 `127.0.0.1:1239`），并实测提取容器内真实 Swagger 契约（`MsgItem` 数组发文本/发图、`/ws/GetSyncMsg`、`/group/GetChatroomMemberDetail`、`/message/GetMsgBigImg`、`/user/GetProfile`）。
+  - **适配器实现**：新增 `Platform.WECHAT_PADPRO`（`src/ggmate/core/events.py`）、`WeChatPadProAdapterConfig` 与环境变量覆盖（`src/ggmate/config.py`、`config.example.yaml`、`.env.example`）、`WeChatPadProAdapter`（`src/ggmate/adapters/wechat_padpro.py`）、`src/ggmate/main.py` 接线与 `scripts/wechat_padpro_login.py` 运维扫码助手。完整支持私聊 + 群聊、`@` 提及与 `msg_type=49` 引用回复解析、LRU 去重 + 过期积压消息过滤、群成员昵称 TTL 缓存、入站大图下载、出站 Base64/URL 图片发送（`SendImageNewMessage` 自动降级 `SendImageMessage`）、超长文本分段、随机间隔节流与 WS 指数退避重连。
+  - **质量审查与修复**：修复 `zzh` 本机代理环境可能拦截 `127.0.0.1` 的问题（`httpx.AsyncClient(..., trust_env=False)`）、群成员缓存改为 30 分钟 TTL 且仅成功时写入避免新群友/瞬断永久漏查、补齐 `SendTextMessage` 业务非 200 状态告警日志。
+  - **验证**：新增 `tests/test_wechat_padpro.py`（8 条用例覆盖全部核心路径），全量 `pytest` **125 passed**、`ruff` 0 告警。
 
 ---
 
@@ -169,6 +174,7 @@
 | :--- | :--- | :--- |
 | **路线 B：QQ 官方机器人（`q.qq.com` / 纳西妲）** | **已上线实测通过** | 已以 `mode: ws` 直连腾讯 WebSocket 网关（无需公网 Webhook / IP 白名单），实测 `/ping` 与 MiniMax-M3.1-Flash 真实对话均秒回 `200 OK`，并已将管理员 QQ OpenID 加入 `guard.owner_ids` |
 | **路线 A：QQ 非官方（OneBot v11 + LLBot 8.3.2）** | **已上线实测通过** | LuckyLillia 审核通过并写入 `AUTH_TOKEN`，`ggmate-llbot` 扫码登录成功，反向 WebSocket（`ws://192.168.31.174:8020/ws/onebot`）实测 `/ping` → 引用回复 `pong` 通过，与官方机器人双通道并行在线 |
+| **路线 C：个人微信（WeChatPadPro iPad 协议）** | **服务已部署，待小号扫码** | `ggmate-wechatpadpro` 三容器隔离栈已在 `zzh` 启动健康（`127.0.0.1:1239`），`WeChatPadProAdapter` 已上线；待用微信小号通过 `scripts/wechat_padpro_login.py` 扫码登录并填入 `WECHAT_PADPRO_AUTH_KEY` 即可收发私聊与群聊 |
 
 ### 4.2 后续待办
 

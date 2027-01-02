@@ -14,6 +14,7 @@ class Platform(StrEnum):
     QQ_OFFICIAL = "qq_official"
     ONEBOT_V11 = "onebot_v11"
     WECHAT_KEAIMAO = "wechat_keaimao"
+    WECHAT_PADPRO = "wechat_padpro"
     MOCK_CLI = "mock_cli"
 
 

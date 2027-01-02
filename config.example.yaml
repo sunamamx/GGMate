@@ -58,6 +58,19 @@ adapters:
     enabled: false
     webhook_path: "/webhook/wechat"
     api_base_url: "http://127.0.0.1:8090"
+  wechat_padpro:
+    enabled: false
+    mode: "ws" # "ws" (recommended) or "webhook"
+    api_base_url: "http://127.0.0.1:1239"
+    # ws_url: "ws://127.0.0.1:1239/ws/GetSyncMsg" # optional, derived from api_base_url by default
+    webhook_path: "/webhook/wechat-padpro"
+    self_wxid: "" # auto-detected via /user/GetProfile when empty
+    self_nickname: ""
+    max_message_age_seconds: 120
+    min_send_interval_seconds: 1.5
+    max_send_interval_seconds: 3.0
+    max_text_chunk_chars: 1800
+    download_inbound_images: true
 
 llm:
   base_url: "https://api.openai.com/v1"

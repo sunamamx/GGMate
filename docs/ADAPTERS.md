@@ -100,6 +100,42 @@ Point the KeAiMao event callback to `http://<ggmate-host>:8000/webhook/wechat`.
 
 ---
 
+## 4. Personal WeChat via WeChatPadPro (Linux Docker iPad Protocol)
+
+GGMate includes a self-hosted `wechat_padpro` adapter supporting both **private chats** and **WeChat group chats** over WebSocket (`/ws/GetSyncMsg`) and HTTP API (`/message/SendTextMessage`, `/message/SendImageNewMessage`).
+
+### 1) Deploy Isolated WeChatPadPro Stack
+
+```bash
+cd deploy/wechat-padpro
+cp .env.example .env   # replace CHANGE_ME secrets
+docker compose up -d
+```
+
+### 2) Generate AuthKey & Scan QR Code (Use a Secondary Account)
+
+```bash
+python scripts/wechat_padpro_login.py gen-key --admin-key <ADMIN_KEY> --days 365
+python scripts/wechat_padpro_login.py qr --auth-key <AUTH_KEY> --out /tmp/wx_qr.png
+python scripts/wechat_padpro_login.py status --auth-key <AUTH_KEY>
+```
+
+### 3) Enable in `config.yaml` & `.env`
+
+```yaml
+adapters:
+  wechat_padpro:
+    enabled: true
+    mode: "ws"
+    api_base_url: "http://127.0.0.1:1239"
+```
+
+```env
+WECHAT_PADPRO_AUTH_KEY=your-generated-auth-key
+```
+
+---
+
 ## 5. Active Push REST API (`POST /api/v1/send`)
 
 Send proactive notifications from external scripts, CI pipelines, or monitoring alerts through any registered adapter.

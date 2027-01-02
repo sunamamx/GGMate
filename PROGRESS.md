@@ -135,6 +135,10 @@
   - **10 名 6.x/7.x 角色专属伤害模型补齐并并入角色主表**：从 biligame 原神WIKI 角色页抓取 Lv.10 技能倍率（杜林/雅珂达/洛恩/布伦妮/瓦列里/沃雅妮莎/薇斯纳/达妮卡/阿罗夏/奥黛塔），生日/地区与 Yatta 角色接口交叉核对一致；在 `damage_specs.py` 为 10 人分别建立专属 `CharDamageSpec`（直伤/治疗/护盾/星超导/星扩散/基础增伤，均基于 WIKI 真实倍率），`metadata.py` 将 10 人迁入 `_RAW_GENSHIN_META` 并移除 `_EXTRA_TALENT_ROSTER` 过渡名册及其合并逻辑，角色主表与天赋日历统一走同一数据源。说明：星耀祝礼的「星反应基础伤害 +14%」与奥黛塔 A4「+30%」按引擎乘区近似并入 `stellar_bonus`，瓦列里攻斥指令按 WIKI Lv.10 数值列为 `_buff` 参考行，阿罗夏猎者之准按零命单层 21.2% 计，未编造倍率。更新 `test_panel_render.py` 中「瓦列里仅轮换名册」旧断言为角色主表命中断言，全量 `pytest` **106 passed**、`ruff` 0 告警（全量测试中「元数据角色均有专属伤害模型」不变量已自动覆盖 10 名新角色）。提交 `5d5551a`，已推送并通过 CI/CD 上线 `zzh`。
   - **数据与公式客观复核**：以 WIKI Lv.10 原始属性表逐项复算 10 人倍率（含多段求和/乘法项）全部一致，生日/地区与 Yatta 交叉核对一致，公式复用项目既有引擎（直伤/治疗/护盾/星超导/星扩散乘区未改）；修正一处建模错误：阿罗夏「猎者之准」加攻此前误按六命两层 42.4% 计，已改为零命单层 21.2%（提交 `8522739`，CI/CD 双绿已上线）。已披露的近似项：杜林「肇象」增伤按上限 75% 固定计入白焰/黑蚀之龙（2000 攻击力实际约 60%）；奥黛塔 `stellar_bonus=0.44`、薇斯纳/达妮卡 `stellar_bonus=0.14` 为星耀祝礼/A4 反应增伤在满攻击力条件下的近似；瓦列里攻斥指令仅列为 `_buff` 参考行；固定倍率被动行挂在对应技能 `talent_idx`，天赋 10 级数值精确、非 10 级会随技能等级微动。
 
+- **群聊随机冷却、系统提示词清理中文化与派蒙身份（2027-01-02）**：
+  - **群聊主动闲聊随机冷却**：`ProactiveChatConfig`（`src/ggmate/config.py`）将固定 `cooldown_duration_seconds=120` 替换为 `cooldown_min_seconds=50` / `cooldown_max_seconds=70`（两者同为 0 时仍禁用冷却），`GroupChatManager._advance_state` 进入冷却时用 `random.uniform(min, max)` 抽样冷却时长（`src/ggmate/core/group_chat.py`），`#chat on/status` 提示同步改为「冷却 50~70s」，`config.example.yaml` 与 `tests/test_group_chat.py` 同步更新；`@` 显式唤醒可打断冷却并重置自由聊窗口的行为保持不变（已有回归用例覆盖）。
+  - **基础系统提示词清理、中文化与身份调整**：将 `DEFAULT_SYSTEM_PROMPT`（`src/ggmate/agent/graph.py`）重写为精简中文 4 条行为规则，身份调整为派蒙（PAIMON，旅行者单推人，被玩家称为「原初永恒统辖矩阵」「应急食品」）；移除与工具描述/工具返回重复的工具专属规则（`kb_search` 1~2 次止损、热梗/实时资讯直达 `web_search` 及并行、面板只发图 `[SKIP]` 已由工具返回 `render_note` 承载），并避免在提示词中硬编码工具名；把原先只在提示词里的「回答配装/配队可附现成信息图」迁入 `kb_find_image` 工具描述（`src/ggmate/agent/rag.py`），同步更新 `tests/test_agent_part3.py` 断言。全量 `pytest` **106 passed**、`ruff` 0 告警。
+
 ---
 
 ## 4. 平台接入进度与下一步

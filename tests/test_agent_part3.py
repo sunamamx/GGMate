@@ -579,10 +579,13 @@ async def test_panel_image_only_guard_drops_ungrounded_text(
     assert out is not None
     assert out.text == ""
     assert [s.type for s in out.segments] == ["image"]
-    # System prompt must instruct image-only by default and grounding before advice.
+    # System prompt covers grounding and anti-hallucination; the panel tool result
+    # carries the image-only [SKIP] instruction.
     prompt = llm.calls[0]["messages"][0]["content"]
-    assert "only the image is sent" in prompt
-    assert "never invent" in prompt
+    assert "核实" in prompt
+    assert "不要凭记忆编造" in prompt
+    tool_msgs = [m for m in llm.calls[1]["messages"] if m.get("role") == "tool"]
+    assert any("only the image is sent" in str(m) for m in tool_msgs)
     # Hallucinated ungrounded analysis must never enter short-term memory.
     history, _ = await memory.load_context(
         platform=Platform.MOCK_CLI.value,

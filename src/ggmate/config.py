@@ -45,7 +45,8 @@ class ProactiveChatConfig(BaseModel):
     allowed_groups: list[str] = Field(default_factory=list)
     trigger_probability: float = Field(default=0.3, ge=0.0, le=1.0)
     active_duration_seconds: int = Field(default=300, ge=10)
-    cooldown_duration_seconds: int = Field(default=120, ge=0)
+    cooldown_min_seconds: int = Field(default=50, ge=0)
+    cooldown_max_seconds: int = Field(default=70, ge=0)
     activate_on_mention: bool = True
     ambient_window_size: int = Field(default=20, ge=0)
     blocked_keywords: list[str] = Field(default_factory=list)

@@ -1856,7 +1856,8 @@ class WikiRAGPlugin(BasePlugin):
         description=(
             "Look up locally stored character guide infographics / build cards by character name "
             "or alias (e.g. '安娜丝塔夏', '冰神', '飞霄'). Matched images are automatically "
-            "attached to the reply sent to the user."
+            "attached to the reply sent to the user. Use this when answering character build or "
+            "team composition questions and a saved infographic may help."
         ),
         args_schema=KBFindImageInput,
     )

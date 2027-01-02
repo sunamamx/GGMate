@@ -86,7 +86,6 @@ def test_three_state_machine_idle_active_cooldown_cycle() -> None:
         allowed_groups=["g100"],
         trigger_probability=0.3,
         active_duration_seconds=300,
-        cooldown_duration_seconds=120,
     )
     mgr = GroupChatManager(cfg, clock=clock, rng=rng)
 
@@ -108,21 +107,23 @@ def test_three_state_machine_idle_active_cooldown_cycle() -> None:
     assert d3.mode == "active_chat"
     assert d3.state == "active"
 
-    # 4. After 300s -> enters 120s COOLDOWN and skips proactive messages
+    # 4. After 300s -> enters a random 50~70s COOLDOWN and skips proactive messages
     clock.advance(181)
     d4 = mgr.evaluate(_group_event("刚刚聊完"), explicitly_triggered=False)
     assert not d4.should_reply
     assert d4.state == "cooldown"
     assert d4.reason == "cooldown"
+    remaining = mgr.get_status("onebot_v11", "g100")["remaining_seconds"]
+    assert 50 <= remaining <= 70
 
-    # 5. Still in cooldown after 60s
-    clock.advance(60)
+    # 5. Still in cooldown after 40s (shorter than the 50s lower bound)
+    clock.advance(40)
     d5 = mgr.evaluate(_group_event("还在冷却吗"), explicitly_triggered=False)
     assert not d5.should_reply
     assert d5.state == "cooldown"
 
-    # 6. After 120s cooldown -> returns to IDLE and rolls (0.1 < 0.3 -> ACTIVE again)
-    clock.advance(61)
+    # 6. After the 50~70s cooldown (81s elapsed) -> returns to IDLE and rolls (0.1 < 0.3 -> ACTIVE again)
+    clock.advance(41)
     d6 = mgr.evaluate(_group_event("又开始聊了"), explicitly_triggered=False)
     assert d6.should_reply
     assert d6.mode == "proactive"
@@ -138,7 +139,6 @@ def test_mention_overrides_cooldown_and_activates_free_chat() -> None:
         allowed_groups=["g100"],
         trigger_probability=0.3,
         active_duration_seconds=300,
-        cooldown_duration_seconds=120,
         activate_on_mention=True,
     )
     mgr = GroupChatManager(cfg, clock=clock, rng=rng)
@@ -225,7 +225,6 @@ async def test_router_busy_guard_ambient_context_skip_and_chat_command() -> None
         allowed_groups=["g100"],
         trigger_probability=0.3,
         active_duration_seconds=300,
-        cooldown_duration_seconds=120,
     )
     router_cfg = RouterConfig(proactive_chat=proactive_cfg)
     mgr = GroupChatManager(proactive_cfg, clock=clock, rng=rng)

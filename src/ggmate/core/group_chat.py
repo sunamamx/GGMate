@@ -116,8 +116,8 @@ class GroupChatManager:
 
     State machine per group:
         IDLE --(random < trigger_probability, or @mention if activate_on_mention)--> ACTIVE (5m)
-        ACTIVE --(after active_duration_seconds)--> COOLDOWN (2m)
-        COOLDOWN --(after cooldown_duration_seconds)--> IDLE
+        ACTIVE --(after active_duration_seconds)--> COOLDOWN (random 50~70s)
+        COOLDOWN --(after sampled cooldown between cooldown_min_seconds and cooldown_max_seconds)--> IDLE
     """
 
     def __init__(
@@ -372,11 +372,19 @@ class GroupChatManager:
             self._sessions[key] = session
         return session
 
+    def _sample_cooldown_seconds(self) -> float:
+        low = max(0, self.config.cooldown_min_seconds)
+        high = max(low, self.config.cooldown_max_seconds)
+        if high <= 0:
+            return 0.0
+        return random.uniform(low, high)
+
     def _advance_state(self, session: GroupSessionState, now: float) -> None:
         if session.state == "active" and now >= session.state_until:
-            if self.config.cooldown_duration_seconds > 0:
+            cooldown = self._sample_cooldown_seconds()
+            if cooldown > 0:
                 session.state = "cooldown"
-                session.state_until = now + self.config.cooldown_duration_seconds
+                session.state_until = now + cooldown
             else:
                 session.state = "idle"
                 session.state_until = 0.0
@@ -609,7 +617,8 @@ class GroupChatManager:
             "ambient_count": len(session.ambient),
             "trigger_probability": self.config.trigger_probability,
             "active_duration_seconds": self.config.active_duration_seconds,
-            "cooldown_duration_seconds": self.config.cooldown_duration_seconds,
+            "cooldown_min_seconds": self.config.cooldown_min_seconds,
+            "cooldown_max_seconds": self.config.cooldown_max_seconds,
         }
 
 
@@ -639,7 +648,7 @@ class GroupChatPlugin(BasePlugin):
             st = self.manager.get_status(platform, channel_id)
             return (
                 f"已开启本群主动闲聊（概率 {int(float(st['trigger_probability']) * 100)}%，"
-                f"自由聊 {st['active_duration_seconds']}s / 冷却 {st['cooldown_duration_seconds']}s）。"
+                f"自由聊 {st['active_duration_seconds']}s / 冷却 {st['cooldown_min_seconds']}~{st['cooldown_max_seconds']}s）。"
             )
 
         if sub == "off":

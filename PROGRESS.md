@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **109 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **112 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆/反推销与工具二分准则/CQ 码防泄漏与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -143,6 +143,13 @@
   - `MemoryManager` 新增 `clear_context()`（`src/ggmate/agent/memory.py`）并在清除时递增会话 epoch，后台长回复摘要与 150k 滚动压缩写回前校验 epoch，避免 `/new` 之后旧后台任务把旧摘要/旧历史写回复活；`GroupChatManager` 新增 `clear_ambient()`（`src/ggmate/core/group_chat.py`）。
   - 验证：新增 3 条回归用例（私聊清空保留长期画像、后台压缩竞态不复活旧摘要、群聊清空 ambient 内存与 Redis）及 `create_app` 全量装配 `/new` 断言，全量 `pytest` **109 passed**、`ruff` 0 告警；同步更新 README 中英文指令表。
   - **部署验证**：提交 `dfc2696` 已推送，GitHub Actions CI 与 CD（部署到 `zzh`）双绿通过；`zzh` 已切到 `dfc2696`、`ggmate.service` active、`/health` 插件列表含 `session_reset`，并通过生产 `POST /api/v1/mock/message` 实测 `/new` 返回 200 与「已开启新对话，之前的聊天上下文已清空。」（使用临时测试用户，不影响真实会话）。
+- **群聊闲聊反推销、工具二分契约、CQ 码防泄漏与旁听记忆净化（2027-01-02）**：
+  - **问题溯源与文档归档**：基于 `zzh` Langfuse 真实群聊 Trace 定位四大根因并归档方案与后续演进规划（本地 RoBERTa 高置信度闲聊门控，暂不执行）至 `docs/issues/问题总结-闲聊人设僵化与功能推销-2027-01-02.md`。
+  - **P0-1 CQ 码与非文本泄漏修复**：`src/ggmate/core/events.py`（`MessageEvent.model_post_init` 仅在调用方未显式传入 `clean_text` / `segments` 时才由 `raw_text` 补全）；`src/ggmate/adapters/onebot_v11.py` 新增 `json`（QQ 小程序/分享卡片）段解析为 `[分享卡片: ...]`；`group_chat.py`（`record_user_message`/`evaluate`）、`graph.py`（`_build_default_user_content`）与 `multimodal.py`（`preprocess_event`）统一移除 `event.raw_text` 回退，空 `@` 兜底为自然占位 `（群友 @ 了你，没附带文字）`。
+  - **P0-2 群聊中文提示词与工具二分契约**：在 `src/ggmate/core/group_chat.py` 新增中文 `GROUP_CHAT_STYLE_PROMPT`（自然简短接话、严禁功能推销/报菜单、账号操作严控 + 检索查证“有问必查、无问不查”）并中文化 `GROUP_SAFETY_GUARDRAIL_PROMPT` 与 `PROACTIVE_CHAT_STYLE_PROMPT`；在 `src/ggmate/agent/graph.py` 对所有群聊模式（`explicit`/`proactive`/`active_chat`）统一注入 `GROUP_CHAT_STYLE_PROMPT`。
+  - **P0-3 消除 `cookie_bound` 推销诱因**：`src/ggmate/agent/memory.py`（`format_memory_context`）中文化并移除 `cookie_bound=yes/no`，增加静默参考约束，防止闲聊时主动提 UID 或催绑定。
+  - **P1-1 净化旁听记忆**：`src/ggmate/core/group_chat.py` 将机器人发言人由 `GGMate(我)` 统一为 `派蒙(我)`，`format_ambient_context` 改为中文防模仿头部、折叠多行换行并将机器人历史回复截断至 140 字。
+  - **验证**：同步更新 `tests/test_group_chat.py`、`tests/test_context_management.py` 并新增 3 条回归测试（纯图片/小程序卡片/空 `@` 不泄漏 CQ 码、`explicit` 注入群聊准则且不暴露 `cookie_bound`、旁听记忆换行折叠与截断），全量 `pytest` **112 passed**、`ruff` 0 告警。
 
 ---
 

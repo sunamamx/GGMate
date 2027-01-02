@@ -8,16 +8,34 @@ from typing import Any
 
 import pytest
 
-from ggmate.agent.graph import AutonomousAgent
+from ggmate.adapters.onebot_v11 import OneBotV11Adapter
+from ggmate.agent.graph import (
+    EMPTY_MENTION_FALLBACK_TEXT,
+    AutonomousAgent,
+    _build_default_user_content,
+)
 from ggmate.agent.llm import BaseLLMClient, LLMResponse
 from ggmate.agent.memory import LongTermMemory, MemoryManager, ShortTermMemory
-from ggmate.config import GuardConfig, ProactiveChatConfig, RouterConfig
+from ggmate.agent.multimodal import MultimodalPipeline
+from ggmate.config import (
+    GuardConfig,
+    MultimodalConfig,
+    OneBotAdapterConfig,
+    ProactiveChatConfig,
+    RouterConfig,
+)
 from ggmate.core.events import ChatType, MessageEvent, OutboundMessage, Platform
-from ggmate.core.group_chat import GroupChatManager, GroupChatPlugin
+from ggmate.core.group_chat import (
+    GROUP_CHAT_STYLE_PROMPT,
+    GROUP_SAFETY_GUARDRAIL_PROMPT,
+    PROACTIVE_CHAT_STYLE_PROMPT,
+    GroupChatManager,
+    GroupChatPlugin,
+)
 from ggmate.core.guard import Guard
 from ggmate.core.plugin_sdk import PluginRegistry
 from ggmate.core.router import HybridRouter
-from ggmate.core.storage import Database
+from ggmate.core.storage import AccountStore, Database
 
 
 class FakeClock:
@@ -267,7 +285,7 @@ async def test_router_busy_guard_ambient_context_skip_and_chat_command() -> None
     ambient = mgr.format_ambient_context("onebot_v11", "g100", exclude_latest=False)
     assert "小明: 今天抽卡欧了" in ambient
     assert "小红: 我也出金了" in ambient
-    assert "GGMate(我): 我也觉得不错！" in ambient
+    assert "派蒙(我): 我也觉得不错！" in ambient
 
     # Owner #chat off disables proactive chat; #chat status reports status
     off_reply = await router.route(_group_event("#chat off", user_id="owner_1"))
@@ -307,7 +325,9 @@ async def test_agent_injects_ambient_context_and_honors_skip(tmp_path: Path) -> 
         r_skip = await router.route(_group_event("随便聊聊别的", user_name="李四"))
         assert r_skip is None
         assert "张三: 大家觉得飞霄配队怎么带" in llm.seen_messages[0][0]["content"]
-        assert "Safety guardrail" in llm.seen_messages[0][0]["content"]
+        assert "安全底线：" in llm.seen_messages[0][0]["content"]
+        assert "群聊发言准则：" in llm.seen_messages[0][0]["content"]
+        assert "主动插话规则：" in llm.seen_messages[0][0]["content"]
 
         # Second reply in ACTIVE state returns normal text without forcing quote reply_to_id
         r_ok = await router.route(_group_event("飞霄光锥带什么", user_name="李四"))
@@ -316,3 +336,161 @@ async def test_agent_injects_ambient_context_and_honors_skip(tmp_path: Path) -> 
         assert r_ok.reply_to_id is None
     finally:
         await db.close()
+
+
+def test_onebot_non_text_and_json_card_never_leak_cq_codes() -> None:
+    adapter = OneBotV11Adapter(OneBotAdapterConfig())
+
+    # 1. Pure image event -> clean_text stays empty, ambient uses media index, proactive skips
+    img_payload = {
+        "post_type": "message",
+        "message_type": "group",
+        "self_id": 1038879374,
+        "group_id": 9001,
+        "user_id": 2001,
+        "sender": {"nickname": "路人甲"},
+        "raw_message": "[CQ:image,file=ABC.jpg,url=https://img.example/ABC.jpg]",
+        "message": [
+            {"type": "image", "data": {"file": "ABC.jpg", "url": "https://img.example/ABC.jpg"}}
+        ],
+    }
+    img_ev = adapter.parse_event(img_payload)
+    assert img_ev is not None
+    assert img_ev.clean_text == ""
+    assert "[CQ:" not in img_ev.clean_text
+
+    mgr = GroupChatManager(
+        ProactiveChatConfig(enabled=True, platforms=["onebot_v11"], allowed_groups=["9001"]),
+        rng=SequencedRNG([0.0]),
+    )
+    mgr.record_user_message(img_ev)
+    ambient = mgr.format_ambient_context("onebot_v11", "9001", exclude_latest=False)
+    assert "[图片索引:ABC.jpg]" in ambient
+    assert "[CQ:" not in ambient
+    assert mgr.evaluate(img_ev, explicitly_triggered=False).reason == "empty_text"
+
+    # 2. QQ mini-app JSON card -> readable summary, no raw [CQ:json,...]
+    json_payload = {
+        "post_type": "message",
+        "message_type": "group",
+        "self_id": 1038879374,
+        "group_id": 9001,
+        "user_id": 2002,
+        "sender": {"nickname": "路人乙"},
+        "raw_message": '[CQ:json,data={"ver":"1.0"&#44;"prompt":"&#91;QQ小程序&#93;提瓦特图鉴"}]',
+        "message": '[CQ:json,data={"ver":"1.0"&#44;"prompt":"&#91;QQ小程序&#93;提瓦特图鉴"}]',
+    }
+    json_ev = adapter.parse_event(json_payload)
+    assert json_ev is not None
+    assert json_ev.clean_text == "[分享卡片: [QQ小程序]提瓦特图鉴]"
+    assert "[CQ:" not in json_ev.clean_text
+    mgr.record_user_message(json_ev)
+    ambient = mgr.format_ambient_context("onebot_v11", "9001", exclude_latest=False)
+    assert "[分享卡片: [QQ小程序]提瓦特图鉴]" in ambient
+    assert "[CQ:" not in ambient
+
+    # 3. Empty @mention -> clean_text is empty, default user content uses natural fallback
+    at_payload = {
+        "post_type": "message",
+        "message_type": "group",
+        "self_id": 1038879374,
+        "group_id": 9001,
+        "user_id": 2003,
+        "sender": {"nickname": "路人丙"},
+        "raw_message": "[CQ:at,qq=1038879374,name=原初永恒统辖矩阵] ",
+        "message": [{"type": "at", "data": {"qq": "1038879374"}}],
+    }
+    at_ev = adapter.parse_event(at_payload)
+    assert at_ev is not None
+    assert at_ev.is_mentioned is True
+    assert at_ev.clean_text == ""
+    user_text, user_content = _build_default_user_content(at_ev)
+    assert user_text == EMPTY_MENTION_FALLBACK_TEXT
+    assert user_content == EMPTY_MENTION_FALLBACK_TEXT
+    assert "[CQ:" not in str(user_content)
+
+
+@pytest.mark.asyncio
+async def test_explicit_group_mode_injects_style_prompt_and_omits_cookie_bound(
+    tmp_path: Path,
+) -> None:
+    cfg = ProactiveChatConfig(enabled=True, platforms=["onebot_v11"], allowed_groups=["g100"])
+    mgr = GroupChatManager(cfg, rng=SequencedRNG([0.99]))
+
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'explicit.db').as_posix()}")
+    await db.init_db()
+    try:
+        account_store = AccountStore(db, "test-secret-key")
+        memory = MemoryManager(
+            short_term=ShortTermMemory(),
+            long_term=LongTermMemory(db=db, account_store=account_store),
+        )
+        await account_store.bind_account(
+            platform="onebot_v11",
+            user_id="u1",
+            game="genshin",
+            uid="104724563",
+            region="cn_gf01",
+            cookie=None,
+        )
+        mem_ctx = await memory.format_memory_context(platform="onebot_v11", user_id="u1")
+        assert "104724563" in mem_ctx
+        assert "cookie_bound" not in mem_ctx
+        assert "闲聊时切勿主动提及 UID 或提醒绑定" in mem_ctx
+
+        llm = StubLLM(["诶嘿，叫派蒙干嘛呀！"])
+        mm = MultimodalPipeline(MultimodalConfig(vision_enabled=True))
+        agent = AutonomousAgent(
+            llm=llm,
+            registry=PluginRegistry(),
+            memory=memory,
+            group_chat=mgr,
+            multimodal_preprocessor=mm.preprocess_event,
+        )
+        router = HybridRouter(
+            config=RouterConfig(proactive_chat=cfg),
+            registry=PluginRegistry(),
+            guard=Guard(GuardConfig()),
+            ai_fallback_handler=agent.handle,
+            group_chat=mgr,
+        )
+
+        # Simulate empty @mention in explicit mode
+        at_ev = MessageEvent(
+            platform=Platform.ONEBOT_V11,
+            chat_type=ChatType.GROUP,
+            channel_id="g100",
+            user_id="u1",
+            user_name="旅行者",
+            raw_text="[CQ:at,qq=1038879374]",
+            clean_text="",
+            segments=[],
+            is_mentioned=True,
+        )
+        reply = await router.route(at_ev)
+        assert reply is not None
+        assert "派蒙" in reply.text
+
+        sys_msg = llm.seen_messages[0][0]["content"]
+        user_msg = llm.seen_messages[0][-1]["content"]
+        assert GROUP_SAFETY_GUARDRAIL_PROMPT in sys_msg
+        assert GROUP_CHAT_STYLE_PROMPT in sys_msg
+        assert PROACTIVE_CHAT_STYLE_PROMPT not in sys_msg
+        assert "cookie_bound" not in sys_msg
+        assert user_msg == EMPTY_MENTION_FALLBACK_TEXT
+        assert "[CQ:" not in user_msg
+    finally:
+        await db.close()
+
+
+def test_ambient_context_collapses_newlines_and_truncates_long_bot_reply() -> None:
+    mgr = GroupChatManager(ProactiveChatConfig(enabled=True, ambient_window_size=10))
+    long_reply = "第一行说明\n第二行功能菜单\n" + "很长的推销内容" * 30
+    mgr.record_bot_reply("onebot_v11", "g200", long_reply)
+    ambient = mgr.format_ambient_context("onebot_v11", "g200", exclude_latest=False)
+    lines = ambient.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith("[近期群聊记录")
+    assert lines[1].startswith("- 派蒙(我): ")
+    assert lines[1].endswith("…")
+    assert len(lines[1]) < 165

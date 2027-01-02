@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -105,7 +106,50 @@ def _onebot_segment_to_media(seg_type: str, data: dict[str, Any]) -> MediaSegmen
     if seg_type == "file":
         url = data.get("url") or data.get("file")
         return MediaSegment(type="file", url=str(url) if url else None)
+    if seg_type == "json":
+        summary = _extract_json_card_summary(data.get("data"))
+        return MediaSegment.from_text(f"[分享卡片: {summary}]") if summary else None
     return None
+
+
+def _extract_json_card_summary(raw_data: Any, *, max_chars: int = 80) -> str:
+    """Extract a short human-readable summary from a OneBot JSON card / mini-app payload."""
+    if not raw_data:
+        return ""
+    if isinstance(raw_data, dict):
+        obj: Any = raw_data
+    elif isinstance(raw_data, str):
+        try:
+            obj = json.loads(raw_data)
+        except (ValueError, TypeError):
+            return ""
+    else:
+        return ""
+    if not isinstance(obj, dict):
+        return ""
+
+    candidates: list[str] = []
+    prompt = obj.get("prompt")
+    if isinstance(prompt, str) and prompt.strip():
+        candidates.append(prompt.strip())
+    meta = obj.get("meta")
+    if isinstance(meta, dict):
+        for val in meta.values():
+            if not isinstance(val, dict):
+                continue
+            for key in ("desc", "title"):
+                field = val.get(key)
+                if isinstance(field, str) and field.strip():
+                    candidates.append(field.strip())
+            if candidates:
+                break
+
+    if not candidates:
+        return ""
+    summary = re.sub(r"\s+", " ", candidates[0]).strip()
+    if len(summary) > max_chars:
+        summary = summary[: max_chars - 1].rstrip() + "…"
+    return summary
 
 
 def _media_to_onebot_segment(seg: MediaSegment) -> dict[str, Any] | None:

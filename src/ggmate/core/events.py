@@ -79,9 +79,9 @@ class MessageEvent(BaseModel):
             self.raw_text = "".join(
                 seg.text for seg in self.segments if seg.type == "text" and seg.text
             ).strip()
-        if not self.clean_text and self.raw_text:
+        if not self.clean_text and self.raw_text and "clean_text" not in self.model_fields_set:
             self.clean_text = self.raw_text.strip()
-        if not self.segments and self.raw_text:
+        if not self.segments and self.raw_text and "segments" not in self.model_fields_set:
             self.segments = [MediaSegment.from_text(self.raw_text)]
 
 

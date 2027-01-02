@@ -153,7 +153,7 @@ class MultimodalPipeline:
         """
         del ctx
         text_parts: list[str] = []
-        base_text = (event.clean_text or event.raw_text or "").strip()
+        base_text = (event.clean_text or "").strip()
         if base_text:
             text_parts.append(base_text)
 

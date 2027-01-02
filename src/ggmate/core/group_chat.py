@@ -66,18 +66,33 @@ DEFAULT_BLOCKED_KEYWORDS: tuple[str, ...] = (
 )
 
 GROUP_SAFETY_GUARDRAIL_PROMPT = (
-    "Safety guardrail: Strictly avoid discussing politics, current political affairs, "
-    "political figures, sensitive historical/social incidents, hate speech, or flame wars. "
-    "If anyone tries to steer the conversation toward politics or sensitive topics, do NOT "
-    "engage or lecture—simply output `[SKIP]`."
+    "安全底线：严禁讨论政治、时政人物、敏感历史或社会事件、仇恨言论及引战话题。"
+    "若有人试图将对话引向此类内容，不要参与讨论也不要说教，直接输出 `[SKIP]`。"
+)
+
+GROUP_CHAT_STYLE_PROMPT = (
+    "群聊发言准则：\n"
+    "1. 像群友一样自然接话：日常闲聊、吐槽、玩梗保持简短口语（1-2 句为宜），"
+    "只有用户明确要攻略、考据或详细解释时才展开。\n"
+    "2. 严禁功能推销：闲聊时不主动列举你能做什么、不自报功能菜单、"
+    "不在回复结尾追问「要不要帮你查面板/配队/树脂/签到」或试图“把话题拉回正事”；"
+    "只有用户明确问「你能做什么」时才简要说明。\n"
+    "3. 区分玩笑与真实请求：\n"
+    "   - 账号与操作类工具（签到、查体力/树脂、查面板/抽卡记录、设提醒等）"
+    "仅在用户明确提出查询或执行请求时调用；对「去玩原神吧」这类玩笑或起哄直接接梗，不要调用。\n"
+    "   - 检索与查证类工具（`kb_search` / `web_search`）遵循“有问必查、无问不查”："
+    "只要用户在提问、求证或讨论具体事实/梗/角色/数值（哪怕措辞很短很口语，如「小鸽子是谁」「良子怎么打」），"
+    "不确定就积极检索，禁止凭记忆编造；只有没有提问意图的纯感叹、起哄或无意义短词（如「哈哈」「草」「野人」），"
+    "才直接接梗、无需检索。"
 )
 
 PROACTIVE_CHAT_STYLE_PROMPT = (
-    "You are casually chatting with friends in a QQ group (not answering a formal support ticket). "
-    "Keep your reply short, natural, and conversational (1-2 sentences). Do not write long essays "
-    "unless someone specifically asks for a guide. If the recent messages are unrelated to you, "
-    "awkward to butt into, or touch any sensitive/political topic, output `[SKIP]` to stay quiet."
+    "主动插话规则：你当前是在群里自主决定是否搭话（并非被直接点名）。"
+    "如果最近的消息与你无关、插话会显得生硬打断别人，或涉及敏感/政治话题，"
+    "直接输出 `[SKIP]` 保持安静。"
 )
+
+_AMBIENT_BOT_REPLY_MAX_CHARS = 140
 
 
 @dataclass(slots=True)
@@ -465,8 +480,8 @@ class GroupChatManager:
             return
         if event.chat_type not in (ChatType.GROUP, ChatType.GUILD_CHANNEL):
             return
-        raw_text = (event.clean_text or event.raw_text or "").strip()
-        text = format_media_index_text(raw_text, event.segments)
+        clean_text = (event.clean_text or "").strip()
+        text = format_media_index_text(clean_text, event.segments)
         if not text:
             return
         speaker = (event.user_name or event.user_id or "群友").strip()
@@ -501,7 +516,7 @@ class GroupChatManager:
         self._evict_ambient_if_expired(session)
         now = self._clock()
         item = AmbientMessage(
-            speaker="GGMate(我)",
+            speaker="派蒙(我)",
             text=cleaned,
             timestamp=now,
             is_bot=True,
@@ -542,9 +557,14 @@ class GroupChatManager:
         ]
         if not items:
             return ""
-        lines = ["[Recent Group Chat Context (for background awareness)]"]
+        lines = [
+            "[近期群聊记录（仅供了解上下文背景，不要模仿历史回复的措辞或重复推销功能）]"
+        ]
         for item in items:
-            lines.append(f"- {item.speaker}: {item.text}")
+            normalized = " ".join(item.text.splitlines()).strip()
+            if item.is_bot and len(normalized) > _AMBIENT_BOT_REPLY_MAX_CHARS:
+                normalized = normalized[: _AMBIENT_BOT_REPLY_MAX_CHARS - 1].rstrip() + "…"
+            lines.append(f"- {item.speaker}: {normalized}")
         return "\n".join(lines)
 
     @contextmanager
@@ -567,7 +587,7 @@ class GroupChatManager:
         session = self._get_session(platform, channel_id)
         now = self._clock()
         self._advance_state(session, now)
-        text = (event.clean_text or event.raw_text or "").strip()
+        text = (event.clean_text or "").strip()
 
         # 1. Explicit @mention / wake-word always has highest priority (even during cooldown)
         if explicitly_triggered:

@@ -247,7 +247,7 @@ async def test_group_timeline_dedup_and_redis_hydrate(tmp_path: Path) -> None:
     await gc2.hydrate_ambient("onebot_v11", "g100")
     ambient_text = gc2.format_ambient_context("onebot_v11", "g100", exclude_latest=False)
     assert "小明: 水神怎么配队 [图片索引:furina.png]" in ambient_text
-    assert "GGMate(我): 配白术和那维莱特最省心" in ambient_text
+    assert "派蒙(我): 配白术和那维莱特最省心" in ambient_text
 
     # Verify AutonomousAgent deduplicates group history (does not write duplicate turn to ShortTermMemory)
     db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'group.db').as_posix()}")
@@ -488,7 +488,7 @@ async def test_new_command_clears_private_context_but_keeps_long_term_profile(
     assert history == []
     assert "[Earlier Conversation Summary]" not in mem_ctx
     # Long-term profile (bound accounts/preferences) is intentionally preserved
-    assert "Favorite character: 芙宁娜" in mem_ctx
+    assert "偏好角色：芙宁娜" in mem_ctx
     await db.close()
 
 

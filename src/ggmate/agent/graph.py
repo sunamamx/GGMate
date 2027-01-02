@@ -14,6 +14,7 @@ from ggmate.agent.llm import BaseLLMClient, ToolCallRequest
 from ggmate.agent.memory import MemoryManager, estimate_tokens
 from ggmate.core.events import ChatType, MediaSegment, MessageEvent, OutboundMessage, ToolContext
 from ggmate.core.group_chat import (
+    GROUP_CHAT_STYLE_PROMPT,
     GROUP_SAFETY_GUARDRAIL_PROMPT,
     PROACTIVE_CHAT_STYLE_PROMPT,
     GroupChatManager,
@@ -73,9 +74,12 @@ class AgentState(TypedDict):
     error: str | None
 
 
+EMPTY_MENTION_FALLBACK_TEXT = "（群友 @ 了你，没附带文字）"
+
+
 def _build_default_user_content(event: MessageEvent) -> tuple[str, str | list[dict[str, Any]]]:
     """Extract plain text and optional OpenAI-compatible multimodal blocks from MessageEvent."""
-    text = (event.clean_text or event.raw_text or "").strip()
+    text = (event.clean_text or "").strip()
     image_blocks: list[dict[str, Any]] = []
     for seg in event.segments:
         if seg.type != "image":
@@ -93,6 +97,9 @@ def _build_default_user_content(event: MessageEvent) -> tuple[str, str | list[di
             blocks.append({"type": "text", "text": text})
         blocks.extend(image_blocks)
         return text or "[image]", blocks
+
+    if not text and event.is_mentioned:
+        return EMPTY_MENTION_FALLBACK_TEXT, EMPTY_MENTION_FALLBACK_TEXT
 
     return text, text
 
@@ -212,6 +219,7 @@ class AutonomousAgent:
                 and self.group_chat is not None
             ):
                 sys_prompt = f"{sys_prompt}\n\n{GROUP_SAFETY_GUARDRAIL_PROMPT}"
+                sys_prompt = f"{sys_prompt}\n\n{GROUP_CHAT_STYLE_PROMPT}"
                 if chat_mode in ("proactive", "active_chat"):
                     sys_prompt = f"{sys_prompt}\n\n{PROACTIVE_CHAT_STYLE_PROMPT}"
                 ambient_ctx = self.group_chat.format_ambient_context(

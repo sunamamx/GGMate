@@ -524,26 +524,30 @@ class MemoryManager:
         profile = await self.long_term.get_profile(platform=platform, user_id=user_id)
         if profile is not None:
             if profile.favorite_game:
-                lines.append(f"- Favorite game: {profile.favorite_game}")
+                lines.append(f"- 偏好游戏：{profile.favorite_game}")
             if profile.favorite_character:
-                lines.append(f"- Favorite character: {profile.favorite_character}")
+                lines.append(f"- 偏好角色：{profile.favorite_character}")
             if profile.preferences:
                 prefs_str = ", ".join(f"{k}={v}" for k, v in profile.preferences.items())
-                lines.append(f"- Preferences: {prefs_str}")
+                lines.append(f"- 个人偏好：{prefs_str}")
 
         accounts = await self.long_term.get_bound_accounts_summary(
             platform=platform, user_id=user_id
         )
         if accounts:
             acct_parts = [
-                f"{a['game']}: UID {a['uid']} ({a['region']}, cookie_bound={'yes' if a['has_cookie'] else 'no'})"
+                f"{a['game']}: UID {a['uid']} ({a['region']})"
                 for a in accounts
             ]
-            lines.append("- Bound game accounts: " + "; ".join(acct_parts))
+            lines.append("- 已绑定账号：" + "; ".join(acct_parts))
 
         if not lines:
             return ""
-        return "Known user context (trusted system data):\n" + "\n".join(lines)
+        return (
+            "已知用户背景（系统内部参考；仅在用户主动要求查询账号/面板/体力/签到时使用，"
+            "闲聊时切勿主动提及 UID 或提醒绑定）：\n"
+            + "\n".join(lines)
+        )
 
     async def load_context(
         self,

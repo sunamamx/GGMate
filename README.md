@@ -164,6 +164,7 @@ Configuration is loaded from `config.yaml` (override path with `GGMATE_CONFIG`) 
 | Plugin | Commands | Autonomous Tools |
 | --- | --- | --- |
 | `system` | `/help`, `/ping`, `/status`, `/plugins` | — |
+| `session_reset` | `/new` (alias: `/reset`, clears current chat context) | — |
 | `hoyo_query` | `/uid <uid>`, `/hsr <uid>` | `query_genshin_uid`, `query_hsr_uid` |
 | `dps_calc` | `/dps ...` | `calculate_genshin_dps`, `calculate_hsr_dps` |
 | `hoyo_checkin` | `/bind` (private only), `/unbind` (private only), `/checkin` | `run_checkin` |

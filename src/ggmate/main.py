@@ -37,6 +37,7 @@ from ggmate.core.storage import (
     PanelCacheStore,
 )
 from ggmate.plugins.hoyo_checkin.plugin import HoyoCheckinPlugin
+from ggmate.plugins.system.plugin import SessionResetPlugin
 from ggmate.render.engine import CardRenderer
 from ggmate.scheduler.engine import ReminderRecord, SchedulerEngine, SchedulerPlugin  # noqa: F401
 
@@ -162,6 +163,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         observability=observability,
     )
     registry.register(GroupChatPlugin(manager=group_chat))
+    registry.register(SessionResetPlugin(memory=memory, group_chat=group_chat))
 
     agent: AutonomousAgent | None = None
     if llm_client is not None:

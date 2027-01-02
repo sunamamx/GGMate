@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from ggmate.agent.memory import (
     ShortTermMemory,
     format_media_index_text,
 )
-from ggmate.config import OneBotAdapterConfig, ProactiveChatConfig
+from ggmate.config import GuardConfig, OneBotAdapterConfig, ProactiveChatConfig, RouterConfig
 from ggmate.core.events import (
     ChatType,
     MediaSegment,
@@ -27,8 +28,11 @@ from ggmate.core.events import (
     ToolContext,
 )
 from ggmate.core.group_chat import GroupChatManager
+from ggmate.core.guard import Guard
 from ggmate.core.plugin_sdk import PluginRegistry
+from ggmate.core.router import HybridRouter
 from ggmate.core.storage import Database
+from ggmate.plugins.system.plugin import SessionResetPlugin
 
 
 class FakeClock:
@@ -433,4 +437,161 @@ async def test_group_long_bot_reply_async_summary_and_no_restart_duplication() -
     ambient_after = gc_after.format_ambient_context("onebot_v11", "g200", exclude_latest=False)
     assert "[长回复摘要] 精简摘要：龙芙万白最佳，充能160%。" in ambient_after
     assert long_reply not in ambient_after
+
+
+@pytest.mark.asyncio
+async def test_new_command_clears_private_context_but_keeps_long_term_profile(
+    tmp_path: Path,
+) -> None:
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'reset.db').as_posix()}")
+    await db.init_db()
+    stm = ShortTermMemory(window_size=20, ttl_seconds=43200)
+    memory = MemoryManager(short_term=stm, long_term=LongTermMemory(db=db))
+    await memory.long_term.upsert_profile(
+        platform="onebot_v11", user_id="u1", favorite_character="芙宁娜"
+    )
+    await memory.save_turn(
+        platform="onebot_v11",
+        chat_type="private",
+        channel_id="u1",
+        user_id="u1",
+        user_text="水神怎么配队",
+        assistant_text="配白术和那维莱特。",
+    )
+    key = memory.make_session_key(
+        platform="onebot_v11", chat_type="private", channel_id="u1", user_id="u1"
+    )
+    await stm.set_summary(key, "旧摘要：聊过水神配队")
+    await memory.wait_background_tasks()
+
+    registry = PluginRegistry()
+    registry.register(SessionResetPlugin(memory=memory))
+    router = HybridRouter(
+        config=RouterConfig(),
+        registry=registry,
+        guard=Guard(GuardConfig()),
+    )
+    event = MessageEvent(
+        platform=Platform.ONEBOT_V11,
+        chat_type=ChatType.PRIVATE,
+        channel_id="u1",
+        user_id="u1",
+        raw_text="/new",
+        clean_text="/new",
+    )
+    reply = await router.route(event)
+    assert reply is not None and "新对话" in reply.text
+
+    history, mem_ctx = await memory.load_context(
+        platform="onebot_v11", chat_type="private", channel_id="u1", user_id="u1"
+    )
+    assert history == []
+    assert "[Earlier Conversation Summary]" not in mem_ctx
+    # Long-term profile (bound accounts/preferences) is intentionally preserved
+    assert "Favorite character: 芙宁娜" in mem_ctx
+    await db.close()
+
+
+@pytest.mark.asyncio
+async def test_new_command_aborts_stale_background_compression(tmp_path: Path) -> None:
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'reset_race.db').as_posix()}")
+    await db.init_db()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocking_summarizer(prompt: str) -> str:
+        started.set()
+        await release.wait()
+        return "旧摘要不该复活"
+
+    stm = ShortTermMemory(window_size=100, ttl_seconds=43200)
+    mgr = MemoryManager(
+        short_term=stm,
+        long_term=LongTermMemory(db=db),
+        summarizer=blocking_summarizer,
+        compress_threshold_tokens=1000,
+        keep_recent_messages=2,
+    )
+    key = mgr.make_session_key(
+        platform="onebot_v11", chat_type="private", channel_id="u1", user_id="u1"
+    )
+    for i in range(6):
+        await stm.append_turn(
+            key,
+            f"第{i}轮问题：" + "上下文填充内容。" * 30,
+            f"第{i}轮回复：" + "上下文填充内容。" * 30,
+        )
+
+    await mgr.save_turn(
+        platform="onebot_v11",
+        chat_type="private",
+        channel_id="u1",
+        user_id="u1",
+        user_text="还有呢",
+        assistant_text="稍等",
+    )
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    await mgr.clear_context(
+        platform="onebot_v11", chat_type="private", channel_id="u1", user_id="u1"
+    )
+    release.set()
+    await mgr.wait_background_tasks()
+
+    history, mem_ctx = await mgr.load_context(
+        platform="onebot_v11", chat_type="private", channel_id="u1", user_id="u1"
+    )
+    assert history == []
+    assert mem_ctx == ""
+    await db.close()
+
+
+@pytest.mark.asyncio
+async def test_new_command_in_group_clears_ambient_timeline(tmp_path: Path) -> None:
+    db = Database(f"sqlite+aiosqlite:///{(tmp_path / 'reset_group.db').as_posix()}")
+    await db.init_db()
+    fake_redis = FakeAsyncRedis()
+    cfg = ProactiveChatConfig(enabled=True, ambient_window_size=20)
+    gc = GroupChatManager(cfg, ttl_seconds=43200, redis_client=fake_redis)
+    memory = MemoryManager(short_term=ShortTermMemory(), long_term=LongTermMemory(db=db))
+
+    gc.record_user_message(
+        MessageEvent(
+            platform=Platform.ONEBOT_V11,
+            chat_type=ChatType.GROUP,
+            channel_id="g300",
+            user_id="u1",
+            user_name="甲",
+            raw_text="晚上打深渊吗",
+            clean_text="晚上打深渊吗",
+        )
+    )
+    gc.record_bot_reply("onebot_v11", "g300", "八点集合！")
+    await gc.wait_background_tasks()
+    ambient_key = "ggmate:ambient:onebot_v11:g300"
+    assert "晚上打深渊吗" in gc.format_ambient_context("onebot_v11", "g300", exclude_latest=False)
+    assert len(fake_redis.lists.get(ambient_key, [])) == 2
+
+    registry = PluginRegistry()
+    registry.register(SessionResetPlugin(memory=memory, group_chat=gc))
+    router = HybridRouter(
+        config=RouterConfig(proactive_chat=cfg),
+        registry=registry,
+        guard=Guard(GuardConfig()),
+        group_chat=gc,
+    )
+    reply = await router.route(
+        MessageEvent(
+            platform=Platform.ONEBOT_V11,
+            chat_type=ChatType.GROUP,
+            channel_id="g300",
+            user_id="u2",
+            user_name="乙",
+            raw_text="/new",
+            clean_text="/new",
+        )
+    )
+    assert reply is not None and "本群" in reply.text
+    assert gc.format_ambient_context("onebot_v11", "g300", exclude_latest=False) == ""
+    assert ambient_key not in fake_redis.lists
+    await db.close()
 

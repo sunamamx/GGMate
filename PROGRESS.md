@@ -26,7 +26,7 @@
 
 ## 2. 验收结果快照
 
-- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **104 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
+- **本地单元测试与集成测试**：`.venv\Scripts\pytest.exe -q` → **109 passed, 0 failed**（含独立 Embedding 端点、Milvus BM25 混合检索、父子文档 Small-to-Big 切块与召回提升、RAG 分域分类过滤与叙事长切块、本地 Cross-Encoder Rerank 精排与阈值过滤、可插拔联网搜索 `web_search`、Agent 检索止损与最终步强制总结、气泡纯文本去 Markdown 清洗与 OneBot 引用回复控制、KQM TCL / KQM 主站攻略 / gcsim 机制与 BWIKI 剧情抓取清洗、Redis 12h 滑动 TTL 记忆/150k 异步滚动压缩/超长回复异步摘要/媒体索引化/群聊时间线去重持久化/OneBot 320 字合并转发防刷屏、Langfuse v3+ 全链路可观测性与 OTel 后台异步 Trace 隔离、PG `kb_documents` 双写、Markdown 标题感知切块与增量入库、攻略图库 `kb_images` 与带图回复、群聊旁听记忆与 3 态主动闲聊状态机、5 套高精渲染卡片、免 Cookie `#绑定<UID>`、原神全量武器/圣遗物离线基线+轻量同步+历史缓存自愈、Enka `gi/avatars.json` 新源同步与 Yatta 图标兜底，以及原神全角色 1.0–7.x 精准乘区/月曜/星曜伤害计算引擎及回归用例）。
 - **代码检查**：`.venv\Scripts\ruff.exe check src tests scripts` → **All checks passed**。
 - **Docker Compose 校验**：`docker compose config -q` → **退出码 0**。
 - **生产机实测验收（`zzh` / `192.168.31.174:8020`）**：
@@ -138,6 +138,10 @@
 - **群聊随机冷却、系统提示词清理中文化与派蒙身份（2027-01-02）**：
   - **群聊主动闲聊随机冷却**：`ProactiveChatConfig`（`src/ggmate/config.py`）将固定 `cooldown_duration_seconds=120` 替换为 `cooldown_min_seconds=50` / `cooldown_max_seconds=70`（两者同为 0 时仍禁用冷却），`GroupChatManager._advance_state` 进入冷却时用 `random.uniform(min, max)` 抽样冷却时长（`src/ggmate/core/group_chat.py`），`#chat on/status` 提示同步改为「冷却 50~70s」，`config.example.yaml` 与 `tests/test_group_chat.py` 同步更新；`@` 显式唤醒可打断冷却并重置自由聊窗口的行为保持不变（已有回归用例覆盖）。
   - **基础系统提示词清理、中文化与身份调整**：将 `DEFAULT_SYSTEM_PROMPT`（`src/ggmate/agent/graph.py`）重写为精简中文 4 条行为规则，身份调整为派蒙（PAIMON，旅行者单推人，被玩家称为「原初永恒统辖矩阵」「应急食品」）；移除与工具描述/工具返回重复的工具专属规则（`kb_search` 1~2 次止损、热梗/实时资讯直达 `web_search` 及并行、面板只发图 `[SKIP]` 已由工具返回 `render_note` 承载），并避免在提示词中硬编码工具名；把原先只在提示词里的「回答配装/配队可附现成信息图」迁入 `kb_find_image` 工具描述（`src/ggmate/agent/rag.py`），同步更新 `tests/test_agent_part3.py` 断言。全量 `pytest` **106 passed**、`ruff` 0 告警。
+- **新增 `/new` 新开上下文指令（已上线 `zzh`，2027-01-02）**：
+  - `SessionResetPlugin`（`src/ggmate/plugins/system/plugin.py`，名称 `session_reset`，在 `src/ggmate/main.py` 与 `MemoryManager`/`GroupChatManager` 一起装配）注册快路径指令 `/new`（别名 `/reset`），普通用户可用：私聊清空当前会话的短期历史与压缩摘要，群聊额外清空本群 `ambient` 旁听时间线（内存 + Redis `ggmate:ambient:*`）；长期画像/账号绑定保留不清，指令消息本身走快路径不会写入上下文。
+  - `MemoryManager` 新增 `clear_context()`（`src/ggmate/agent/memory.py`）并在清除时递增会话 epoch，后台长回复摘要与 150k 滚动压缩写回前校验 epoch，避免 `/new` 之后旧后台任务把旧摘要/旧历史写回复活；`GroupChatManager` 新增 `clear_ambient()`（`src/ggmate/core/group_chat.py`）。
+  - 验证：新增 3 条回归用例（私聊清空保留长期画像、后台压缩竞态不复活旧摘要、群聊清空 ambient 内存与 Redis）及 `create_app` 全量装配 `/new` 断言，全量 `pytest` **109 passed**、`ruff` 0 告警；同步更新 README 中英文指令表。
 
 ---
 

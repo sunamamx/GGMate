@@ -470,6 +470,7 @@ class MemoryManager:
         self.assistant_summary_threshold_chars = max(0, int(assistant_summary_threshold_chars))
         self.observability = observability or ObservabilityManager()
         self._locks: dict[SessionKey, asyncio.Lock] = {}
+        self._epochs: dict[SessionKey, int] = {}
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     @classmethod
@@ -575,6 +576,7 @@ class MemoryManager:
         key: SessionKey,
         original_text: str,
         *,
+        expected_epoch: int = 0,
         obs_user_id: str | None = None,
         obs_session_id: str | None = None,
         parent_trace_id: str | None = None,
@@ -602,6 +604,9 @@ class MemoryManager:
                     return
                 replacement = f"[长回复摘要] {condensed}"
                 async with self._get_lock(key):
+                    if self._epochs.get(key, 0) != expected_epoch:
+                        trace_obs.update(output={"replaced": False, "reason": "context_reset"})
+                        return
                     history = await self.short_term.get_history(key)
                     replaced = False
                     for idx in range(len(history) - 1, -1, -1):
@@ -630,11 +635,14 @@ class MemoryManager:
         key: SessionKey,
         *,
         extra_tokens: int = 0,
+        expected_epoch: int = 0,
         obs_user_id: str | None = None,
         obs_session_id: str | None = None,
         parent_trace_id: str | None = None,
     ) -> None:
         async with self._get_lock(key):
+            if self._epochs.get(key, 0) != expected_epoch:
+                return
             history = await self.short_term.get_history(key)
             if len(history) <= self.keep_recent_messages:
                 return
@@ -688,6 +696,9 @@ class MemoryManager:
                 new_summary = _fallback_compress_lines(existing_summary, to_compress)
 
             async with self._get_lock(key):
+                if self._epochs.get(key, 0) != expected_epoch:
+                    trace_obs.update(output={"aborted": True, "reason": "context_reset"})
+                    return
                 latest_history = await self.short_term.get_history(key)
                 drop_count = len(to_compress)
                 # Keep the last keep_recent_messages from snapshot PLUS any newer messages arrived during compression
@@ -727,6 +738,7 @@ class MemoryManager:
         )
         indexed_user_text = format_media_index_text(user_text, user_segments)
         async with self._get_lock(key):
+            epoch = self._epochs.get(key, 0)
             await self.short_term.append_turn(key, indexed_user_text, assistant_text)
 
         should_summarize_reply = (
@@ -748,6 +760,7 @@ class MemoryManager:
                 await self._summarize_long_assistant_reply(
                     key,
                     assistant_text,
+                    expected_epoch=epoch,
                     obs_user_id=obs_user_id,
                     obs_session_id=obs_session_id,
                     parent_trace_id=resolved_parent_tid,
@@ -755,9 +768,29 @@ class MemoryManager:
             await self._compress_if_needed(
                 key,
                 extra_tokens=extra_tokens,
+                expected_epoch=epoch,
                 obs_user_id=obs_user_id,
                 obs_session_id=obs_session_id,
                 parent_trace_id=resolved_parent_tid,
             )
 
         self._spawn_background(_post_process())
+
+    async def clear_context(
+        self,
+        *,
+        platform: str,
+        chat_type: str,
+        channel_id: str,
+        user_id: str,
+    ) -> None:
+        """Start a fresh conversation: drop short-term history/summary and abort stale background writes."""
+        key = self.make_session_key(
+            platform=platform,
+            chat_type=chat_type,
+            channel_id=channel_id,
+            user_id=user_id,
+        )
+        async with self._get_lock(key):
+            self._epochs[key] = self._epochs.get(key, 0) + 1
+            await self.short_term.clear(key)

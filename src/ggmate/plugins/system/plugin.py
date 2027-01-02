@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from ggmate import __version__
-from ggmate.core.events import MessageEvent, ToolContext
+from ggmate.core.events import ChatType, MessageEvent, ToolContext
 from ggmate.core.plugin_sdk import BasePlugin, command
+
+if TYPE_CHECKING:
+    from ggmate.agent.memory import MemoryManager
+    from ggmate.core.group_chat import GroupChatManager
 
 
 class SystemPlugin(BasePlugin):
@@ -51,3 +57,42 @@ class SystemPlugin(BasePlugin):
         for p in self.registry.plugins.values():
             lines.append(f"  - {p.name} (v{p.version}): {p.description}")
         return "\n".join(lines)
+
+
+class SessionResetPlugin(BasePlugin):
+    """User-facing /new command that starts a fresh conversation context."""
+
+    name = "session_reset"
+    version = "1.0.0"
+    description = "Start a fresh conversation context (/new)"
+
+    def __init__(
+        self,
+        *,
+        memory: MemoryManager,
+        group_chat: GroupChatManager | None = None,
+    ) -> None:
+        self.memory = memory
+        self.group_chat = group_chat
+
+    @command(
+        "new",
+        aliases=("reset",),
+        help="Start a fresh conversation context (clear chat history): /new",
+    )
+    async def cmd_new(self, event: MessageEvent, args: str, ctx: ToolContext) -> str:
+        del args, ctx
+        await self.memory.clear_context(
+            platform=event.platform.value,
+            chat_type=event.chat_type.value,
+            channel_id=event.channel_id,
+            user_id=event.user_id,
+        )
+        if (
+            self.group_chat is not None
+            and event.chat_type in (ChatType.GROUP, ChatType.GUILD_CHANNEL)
+            and self.group_chat.config.ambient_window_size > 0
+        ):
+            await self.group_chat.clear_ambient(event.platform.value, event.channel_id)
+            return "已开启新对话，本群之前的聊天上下文已清空。"
+        return "已开启新对话，之前的聊天上下文已清空。"

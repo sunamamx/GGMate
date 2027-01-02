@@ -59,9 +59,15 @@ def test_create_app_full_wiring_all_adapters_rag_scheduler_and_local_llm(tmp_pat
             "qq_official",
             "wechat_keaimao",
         }
-        assert {"system", "hoyo_query", "dps_calc", "hoyo_checkin", "wiki_rag", "scheduler"} <= set(
-            body["plugins"]
-        )
+        assert {
+            "system",
+            "hoyo_query",
+            "dps_calc",
+            "hoyo_checkin",
+            "wiki_rag",
+            "scheduler",
+            "session_reset",
+        } <= set(body["plugins"])
         assert {
             "query_player_panel",
             "query_realtime_note",
@@ -95,6 +101,18 @@ def test_create_app_full_wiring_all_adapters_rag_scheduler_and_local_llm(tmp_pat
         )
         assert remind_resp.status_code == 200
         assert "Reminder #" in remind_resp.json()["reply"]["segments"][0]["text"]
+
+        new_resp = client.post(
+            "/api/v1/mock/message",
+            json={
+                "user_id": "user_1",
+                "channel_id": "dm_u1",
+                "chat_type": "private",
+                "text": "/new",
+            },
+        )
+        assert new_resp.status_code == 200
+        assert "新对话" in new_resp.json()["reply"]["segments"][0]["text"]
 
         # Verify /api/v1/send dispatches to mock_cli with valid Bearer token
         push_resp = client.post(

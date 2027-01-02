@@ -257,6 +257,22 @@ class GroupChatManager:
                 await self._redis.aclose()
             self._redis = None
 
+    async def clear_ambient(self, platform: str, channel_id: str) -> int:
+        """Drop cached group timeline (in-memory and Redis) so the next reply starts fresh."""
+        session = self._sessions.get((platform, channel_id))
+        cleared = 0
+        if session is not None:
+            cleared = len(session.ambient)
+            session.ambient.clear()
+            session.last_ambient_at = 0.0
+        if self._redis is not None:
+            try:
+                await self._redis.delete(self._redis_ambient_key(platform, channel_id))
+            except Exception as exc:
+                logger.warning("Redis group ambient clear failed (%s).", exc)
+                self._redis = None
+        return cleared
+
     def _schedule_bot_reply_summary(
         self,
         platform: str,

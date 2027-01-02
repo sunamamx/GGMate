@@ -164,6 +164,7 @@ DATABASE_URL=postgresql+asyncpg://ggmate:ggmate@postgres:5432/ggmate
 | 插件名 | 快路径指令 | 自主 AI 工具 |
 | --- | --- | --- |
 | `system` | `/help`、`/ping`、`/status`、`/plugins` | — |
+| `session_reset` | `/new`（别名：`/reset`，清空当前对话上下文） | — |
 | `hoyo_query` | `/uid <uid>`、`/hsr <uid>` | `query_genshin_uid`、`query_hsr_uid` |
 | `dps_calc` | `/dps ...` | `calculate_genshin_dps`、`calculate_hsr_dps` |
 | `hoyo_checkin` | `/bind`（仅私聊）、`/unbind`（仅私聊）、`/checkin` | `run_checkin` |

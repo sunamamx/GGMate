@@ -88,7 +88,7 @@ def _parse_version_open_times(entries: list[tuple[str, str]]) -> dict[str, datet
         dt = _parse_slash_dt(t.group(1))
         if dt is None:
             continue
-        dur = re.search(r"预计\s*(\d+)\s*个小时完成", plain)
+        dur = re.search(r"预计\s*(\d+)\s*(?:个)?\s*小时完成", plain)
         if dur:
             dt += timedelta(hours=int(dur.group(1)))
         opens[m.group(1)] = dt
@@ -235,7 +235,12 @@ async def fetch_official_announcements(
                 end_dt = _parse_cn_dt(str(ann.get("end_time") or ""))
                 if start_dt is None or end_dt is None:
                     continue
-                cat = "gacha" if any(k in title for k in ("祈愿", "神铸赋形", "集录祈愿")) else "event"
+                # 「活动：...常驻祈愿...」这类新手/福利活动不是祈愿卡池，避免被标题里的「祈愿」误判为 gacha
+                is_gacha = (
+                    any(k in title for k in ("神铸赋形", "集录祈愿"))
+                    or ("祈愿" in title and "活动：" not in title and "活动:" not in title)
+                )
+                cat = "gacha" if is_gacha else "event"
                 content_html = content_by_id.get(str(ann.get("ann_id") or ""), "")
                 if content_html:
                     start_dt, end_dt = _extract_period_from_content(

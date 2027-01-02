@@ -252,6 +252,11 @@ def test_calendar_announcement_period_prefers_body_over_display_window() -> None
     ]
     opens = _parse_version_open_times(entries)
     assert opens["7.3"] == datetime(2026, 12, 16, 11, 0, tzinfo=CN_TZ)
+    # 维护时长不带「个」时同样换算
+    opens_no_unit = _parse_version_open_times(
+        [("7.4版本更新说明", "更新时间：2027/01/07 06:00，预计5小时完成")]
+    )
+    assert opens_no_unit["7.4"] == datetime(2027, 1, 7, 11, 0, tzinfo=CN_TZ)
     old_html = "〓祈愿介绍〓 祈愿时间 概率提升角色 7.3版本更新后 ~ 2027/01/05 17:59"
     s2, e2 = _extract_period_from_content(
         old_html,
@@ -330,6 +335,13 @@ async def test_calendar_fetch_skips_game_notices_and_keeps_all_bars(tmp_path: Pa
                             "end_time": "2027-01-20 10:00:00",
                             "banner": "",
                         },
+                        {
+                            "ann_id": 5,
+                            "title": "「巡历雪境，凝铸锋锐」活动：新手自选邀请「奔行世间」常驻祈愿5星角色",
+                            "start_time": "2026-12-31 10:00:00",
+                            "end_time": "2027-01-20 10:00:00",
+                            "banner": "",
+                        },
                     ],
                 },
             ]
@@ -366,7 +378,11 @@ async def test_calendar_fetch_skips_game_notices_and_keeps_all_bars(tmp_path: Pa
     assert "「风之歌与花之名」活动" in titles
     # 游戏公告虽不进日历，但其正文仍用于换算「X.Y版本更新后」（06:00 + 5h）
     wish = next(a for a in anns if "炽天的默想曲" in a["title"])
+    assert wish["category"] == "gacha"
     assert wish["start"] == datetime(2026, 12, 31, 11, 0, tzinfo=CN_TZ)
+    # 标题带「活动：」的祈愿邀请福利活动归为活动，不误判成祈愿卡池
+    newbie = next(a for a in anns if "巡历雪境" in a["title"])
+    assert newbie["category"] == "event"
 
     now = datetime(2027, 1, 2, 12, 0, tzinfo=CN_TZ)
     many = [
